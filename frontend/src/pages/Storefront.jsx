@@ -39,9 +39,9 @@ import { api } from '../services/api'
 
 const REGIONAL_BANNERS = {
   ALL: {
-    badge: '🌐 ĐỀ XUẤT TOÀN QUỐC',
+    badge: '✨ SẢN PHẨM TINH HOA CHÍNH HÃNG',
     title: 'Tinh Hoa Yến Sào Khánh Hòa & Cà Phê Phin Giấy Cầu Đất',
-    subtitle: 'Chọn khu vực địa lý của bạn (Miền Bắc / Miền Trung / Miền Nam) để hệ thống AI cá nhân hóa sản phẩm theo thời tiết và ưu đãi vùng miền!',
+    subtitle: 'Hệ thống phân phối chính hãng chuẩn ISO 22000 - Cung cấp sỉ lẻ toàn quốc cho mọi gia đình và đối tác doanh nghiệp.',
     gradient: 'linear-gradient(135deg, rgba(16, 185, 129, 0.16) 0%, rgba(15, 23, 42, 0.95) 100%)',
     border: 'rgba(16, 185, 129, 0.35)',
     accent: '#10b981',
@@ -81,27 +81,80 @@ export default function Storefront({ addToast, currentUser }) {
   const [mode, setMode] = useState('RETAIL') // 'RETAIL' | 'WHOLESALE'
   const [selectedCategory, setSelectedCategory] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
+  // Khách hàng đăng nhập nhanh hoặc lấy từ tài khoản đã đăng nhập
+  const [customerProfile, setCustomerProfile] = useState(() => {
+    try {
+      const saved = localStorage.getItem('store_customer_profile')
+      if (saved) return JSON.parse(saved)
+      if (currentUser) {
+        return {
+          customer_name: currentUser.full_name || currentUser.username,
+          phone: currentUser.phone || '',
+          email: currentUser.email || '',
+          address: currentUser.address || '',
+          region: currentUser.region || 'NORTH',
+        }
+      }
+      return null
+    } catch {
+      return null
+    }
+  })
+
+  // Ưu tiên vùng miền theo tài khoản khách hàng hoặc tài khoản đăng nhập
   const [selectedRegion, setSelectedRegion] = useState(() => {
+    try {
+      const saved = localStorage.getItem('store_customer_profile')
+      if (saved) {
+        const p = JSON.parse(saved)
+        if (p?.region) return p.region
+      }
+    } catch {}
+    if (currentUser?.region) return currentUser.region
     return localStorage.getItem('store_customer_region') || 'ALL'
   })
 
   // Đồng hồ đếm ngược Flash Sale (giây)
   const [countdownSec, setCountdownSec] = useState(14250) // ~ 03:57:30
 
-  // Khách hàng đăng nhập nhanh lưu khu vực
-  const [customerProfile, setCustomerProfile] = useState(() => {
-    try {
-      const saved = localStorage.getItem('store_customer_profile')
-      return saved ? JSON.parse(saved) : null
-    } catch {
-      return null
+  // Tự động đồng bộ selectedRegion khi tài khoản có khu vực cụ thể
+  useEffect(() => {
+    const targetRegion = customerProfile?.region || currentUser?.region
+    if (targetRegion && targetRegion !== selectedRegion) {
+      setSelectedRegion(targetRegion)
+      localStorage.setItem('store_customer_region', targetRegion)
     }
-  })
+  }, [customerProfile?.region, currentUser?.region])
+
   const [showProfileModal, setShowProfileModal] = useState(false)
   const [profName, setProfName] = useState('')
   const [profPhone, setProfPhone] = useState('')
   const [profAddress, setProfAddress] = useState('')
-  const [profRegion, setProfRegion] = useState('NORTH')
+  const [profRegion, setProfRegion] = useState(() => {
+    return customerProfile?.region || currentUser?.region || 'NORTH'
+  })
+
+  // Đồng bộ profile nếu tài khoản đăng nhập có sẵn
+  useEffect(() => {
+    if (currentUser && !customerProfile) {
+      const prof = {
+        customer_name: currentUser.full_name || currentUser.username,
+        phone: currentUser.phone || '',
+        email: currentUser.email || '',
+        address: currentUser.address || '',
+        region: currentUser.region || 'NORTH',
+      }
+      setCustomerProfile(prof)
+      localStorage.setItem('store_customer_profile', JSON.stringify(prof))
+      setCheckoutName(prof.customer_name)
+      if (prof.phone) setCheckoutPhone(prof.phone)
+      if (prof.address) setCheckoutAddress(prof.address)
+      if (prof.region) {
+        setSelectedRegion(prof.region)
+        localStorage.setItem('store_customer_region', prof.region)
+      }
+    }
+  }, [currentUser])
 
   // Giỏ hàng
   const [cart, setCart] = useState([])
@@ -178,8 +231,13 @@ export default function Storefront({ addToast, currentUser }) {
   const handleSelectRegion = (reg) => {
     setSelectedRegion(reg)
     localStorage.setItem('store_customer_region', reg)
+    if (customerProfile) {
+      const updated = { ...customerProfile, region: reg }
+      setCustomerProfile(updated)
+      localStorage.setItem('store_customer_profile', JSON.stringify(updated))
+    }
     const names = { ALL: 'Toàn Quốc', NORTH: 'Miền Bắc', CENTRAL: 'Miền Trung', SOUTH: 'Miền Nam' }
-    addToast && addToast(`Đã chuyển sang gợi ý cá nhân hóa khu vực: ${names[reg]}`, 'info')
+    addToast && addToast(`Đã chuyển sang gợi ý cá nhân hóa khu vực: ${names[reg] || reg}`, 'info')
   }
 
   const handleSaveCustomerProfile = async (e) => {
@@ -189,27 +247,34 @@ export default function Storefront({ addToast, currentUser }) {
       return
     }
     try {
+      const reg = profRegion || customerProfile?.region || currentUser?.region || 'NORTH'
       const res = api.saveCustomerProfile
         ? await api.saveCustomerProfile({
             customer_name: profName.trim(),
             phone: profPhone.trim(),
             address: profAddress.trim(),
-            region: profRegion,
+            region: reg,
           })
         : {
-            message: `Xin chào ${profName}! Đã lưu khu vực.`,
-            customer: { customer_name: profName, phone: profPhone, address: profAddress, region: profRegion },
+            message: `Xin chào ${profName}! Đã lưu thông tin nhận hàng.`,
+            customer: { customer_name: profName, phone: profPhone, address: profAddress, region: reg },
           }
-      setCustomerProfile(res.customer)
-      localStorage.setItem('store_customer_profile', JSON.stringify(res.customer))
-      setCheckoutName(res.customer.customer_name)
-      setCheckoutPhone(res.customer.phone)
-      if (res.customer.address) setCheckoutAddress(res.customer.address)
-      handleSelectRegion(profRegion)
+      const updatedCust = res.customer || { customer_name: profName, phone: profPhone, address: profAddress, region: reg }
+      setCustomerProfile(updatedCust)
+      localStorage.setItem('store_customer_profile', JSON.stringify(updatedCust))
+      setCheckoutName(updatedCust.customer_name)
+      setCheckoutPhone(updatedCust.phone)
+      if (updatedCust.address) setCheckoutAddress(updatedCust.address)
+
+      // Cập nhật ngay lập tức selectedRegion theo vùng miền của tài khoản
+      const finalRegion = updatedCust.region || reg
+      setSelectedRegion(finalRegion)
+      localStorage.setItem('store_customer_region', finalRegion)
+
       setShowProfileModal(false)
-      addToast && addToast(res.message, 'success')
+      addToast && addToast(res.message || 'Đã lưu thông tin nhận hàng!', 'success')
     } catch (err) {
-      addToast && addToast(err.message, 'error')
+      addToast && addToast(err.message || 'Lỗi lưu thông tin', 'error')
     }
   }
 
@@ -379,6 +444,19 @@ export default function Storefront({ addToast, currentUser }) {
       setIsCartOpen(false)
       addToast && addToast(`Đặt hàng thành công! Mã đơn: ${res.order_code}`, 'success')
       fetchStoreProducts()
+
+      // Tự động lưu thông tin nhận hàng theo tài khoản/bộ nhớ lâu dài (chỉ hỏi 1 lần)
+      const savedProf = {
+        customer_name: checkoutName.trim(),
+        phone: checkoutPhone.trim(),
+        address: checkoutAddress.trim(),
+        region: customerProfile?.region || 'SOUTH',
+      }
+      setCustomerProfile(savedProf)
+      localStorage.setItem('store_customer_profile', JSON.stringify(savedProf))
+      if (api.saveCustomerProfile) {
+        api.saveCustomerProfile(savedProf).catch(() => {})
+      }
     } catch (err) {
       console.error(err)
       addToast && addToast(err.message || 'Không thể tạo đơn hàng', 'error')
@@ -612,78 +690,6 @@ export default function Storefront({ addToast, currentUser }) {
 
   return (
     <div style={{ maxWidth: 1320, margin: '0 auto', paddingBottom: 80, position: 'relative' }}>
-      {/* 0. Geo-Targeted Region Selector Bar (Cá Nhân Hóa Theo Khu Vực) */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-          background: 'rgba(15, 23, 42, 0.9)',
-          border: '1px solid rgba(56, 189, 248, 0.25)',
-          borderRadius: 'var(--radius-md)',
-          padding: '10px 18px',
-          marginBottom: 18,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.82rem', fontWeight: 700, color: '#38bdf8' }}>
-            <MapPin size={15} /> Khu vực của bạn:
-          </span>
-
-          {[
-            { code: 'ALL', label: '🌐 Toàn Quốc' },
-            { code: 'NORTH', label: '❄️ Miền Bắc (Mùa lạnh)' },
-            { code: 'CENTRAL', label: '🎁 Miền Trung (Quà biếu)' },
-            { code: 'SOUTH', label: '☀️ Miền Nam (Giải nhiệt)' },
-          ].map((reg) => (
-            <button
-              key={reg.code}
-              type="button"
-              onClick={() => handleSelectRegion(reg.code)}
-              style={{
-                padding: '5px 12px',
-                borderRadius: 20,
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                border: selectedRegion === reg.code ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.1)',
-                background: selectedRegion === reg.code ? 'rgba(16, 185, 129, 0.2)' : 'rgba(30, 41, 59, 0.6)',
-                color: selectedRegion === reg.code ? '#10b981' : '#cbd5e1',
-                cursor: 'pointer',
-                transition: 'all 0.2s',
-              }}
-            >
-              {reg.label}
-            </button>
-          ))}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          {customerProfile ? (
-            <button
-              type="button"
-              onClick={() => setShowProfileModal(true)}
-              className="btn btn-outline"
-              style={{ padding: '5px 12px', fontSize: '0.78rem', borderColor: 'rgba(16,185,129,0.4)', color: '#10b981' }}
-            >
-              <User size={14} />
-              <span>KH: {customerProfile.customer_name} ({customerProfile.phone})</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowProfileModal(true)}
-              className="btn btn-outline"
-              style={{ padding: '5px 12px', fontSize: '0.78rem', borderColor: 'rgba(56,189,248,0.4)', color: '#38bdf8' }}
-            >
-              <User size={14} />
-              <span>Đăng nhập nhanh KH (Lưu khu vực & Đ/c)</span>
-            </button>
-          )}
-        </div>
-      </div>
-
       {/* 1. Dynamic Regional Hero Banner: Cổng Bán Hàng Storefront */}
       <div
         style={{
@@ -825,15 +831,39 @@ export default function Storefront({ addToast, currentUser }) {
                 <X size={16} />
               </button>
             </div>
-          ) : (
+          ) : null}
+
+          {/* Thông tin khách hàng đã lưu (Badge tinh gọn, không phô trương khu vực) */}
+          {customerProfile && (
             <button
               type="button"
-              onClick={() => setShowAgentModal(true)}
-              className="btn btn-outline"
-              style={{ borderColor: 'rgba(56, 189, 248, 0.4)', color: '#38bdf8' }}
+              onClick={() => {
+                setProfName(customerProfile.customer_name || '')
+                setProfPhone(customerProfile.phone || '')
+                setProfAddress(customerProfile.address || '')
+                setProfRegion(customerProfile.region || selectedRegion || 'NORTH')
+                setShowProfileModal(true)
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                background: 'rgba(15, 23, 42, 0.75)',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+                borderRadius: 'var(--radius-md)',
+                padding: '7px 12px',
+                color: '#cbd5e1',
+                fontSize: '0.8rem',
+                cursor: 'pointer',
+                transition: 'all 0.2s',
+              }}
+              title="Bấm để xem hoặc thay đổi thông tin nhận hàng"
             >
-              <Building2 size={16} />
-              <span>Kích Hoạt Mã Đại Lý B2B</span>
+              <span style={{ color: '#10b981', fontSize: '0.7rem' }}>●</span>
+              <span style={{ fontWeight: 600, color: '#f8fafc' }}>{customerProfile.customer_name}</span>
+              {customerProfile.phone && (
+                <span style={{ color: '#94a3b8', fontSize: '0.74rem' }}>({customerProfile.phone})</span>
+              )}
             </button>
           )}
 
@@ -1073,27 +1103,6 @@ export default function Storefront({ addToast, currentUser }) {
             )}
           </span>
         </div>
-
-        {!agent && (
-          <button
-            type="button"
-            onClick={() => setShowAgentModal(true)}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#38bdf8',
-              fontSize: '0.82rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Nhập mã đối tác <ArrowRight size={14} />
-          </button>
-        )}
       </div>
 
       {/* 3. Filter Bar & Search */}
@@ -2400,7 +2409,7 @@ export default function Storefront({ addToast, currentUser }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <MapPin size={22} color="#10b981" />
-                <h3 style={{ fontSize: '1.15rem', fontWeight: 700 }}>Đăng Nhập Nhanh & Lưu Khu Vực</h3>
+                <h3 style={{ fontSize: '1.15rem', fontWeight: 700 }}>Thông Tin Nhận Hàng</h3>
               </div>
               <button
                 type="button"
@@ -2412,7 +2421,7 @@ export default function Storefront({ addToast, currentUser }) {
             </div>
 
             <p style={{ fontSize: '0.84rem', color: '#94a3b8', marginBottom: 16, lineHeight: 1.5 }}>
-              Lưu thông tin số điện thoại và khu vực địa lý để hệ thống tự động đề xuất sản phẩm phù hợp thời tiết vùng miền và điền sẵn địa chỉ khi thanh toán.
+              Lưu thông tin họ tên, số điện thoại và địa chỉ nhận hàng để hệ thống tự động điền sẵn cho các lần mua hàng tiếp theo.
             </p>
 
             <form onSubmit={handleSaveCustomerProfile}>
@@ -2441,15 +2450,15 @@ export default function Storefront({ addToast, currentUser }) {
               </div>
 
               <div className="form-group" style={{ marginBottom: 14 }}>
-                <label className="form-label">Khu Vực Địa Lý Của Bạn *</label>
+                <label className="form-label">Khu Vực Giao Hàng</label>
                 <select
                   className="form-select"
                   value={profRegion}
                   onChange={(e) => setProfRegion(e.target.value)}
                 >
-                  <option value="NORTH">❄️ Miền Bắc (Ưu tiên Yến Lọ ấm nóng & Cháo Yến)</option>
-                  <option value="CENTRAL">🎁 Miền Trung (Ưu tiên Hộp Quà Biếu & Yến Chai 300ml)</option>
-                  <option value="SOUTH">☀️ Miền Nam (Ưu tiên Yến Lon giải khát & Cà Phê Phin Giấy)</option>
+                  <option value="NORTH">Miền Bắc</option>
+                  <option value="CENTRAL">Miền Trung</option>
+                  <option value="SOUTH">Miền Nam</option>
                 </select>
               </div>
 
@@ -2469,7 +2478,7 @@ export default function Storefront({ addToast, currentUser }) {
                   Đóng
                 </button>
                 <button type="submit" className="btn btn-primary">
-                  Lưu Khu Vực & Cá Nhân Hóa
+                  Lưu Thông Tin Nhận Hàng
                 </button>
               </div>
             </form>
@@ -2513,8 +2522,33 @@ export default function Storefront({ addToast, currentUser }) {
                   onChange={(e) => setAgentCodeInput(e.target.value)}
                   autoFocus
                 />
-                <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 4 }}>
-                  Gợi ý test thử: <code>CUST_AGENT_01</code> (Đại Lý Sài Gòn) hoặc <code>CUST_DIST_01</code> (Nhà Phân Phối)
+                <div style={{ fontSize: '0.76rem', color: '#94a3b8', marginTop: 8 }}>
+                  <span>Gợi ý đối tác có sẵn (Bấm để chọn nhanh):</span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                    {[
+                      { code: 'CUST_AGENT_01', label: 'CUST_AGENT_01 (0909888111)' },
+                      { code: 'KH002', label: 'KH002 - Bách Hóa Xanh' },
+                      { code: 'KH003', label: 'KH003 - BigC Thăng Long' },
+                      { code: 'KH004', label: 'KH004 - The Coffee House' },
+                    ].map((item) => (
+                      <button
+                        key={item.code}
+                        type="button"
+                        onClick={() => setAgentCodeInput(item.code)}
+                        style={{
+                          background: 'rgba(56, 189, 248, 0.1)',
+                          border: '1px solid rgba(56, 189, 248, 0.3)',
+                          color: '#38bdf8',
+                          borderRadius: 6,
+                          padding: '3px 8px',
+                          fontSize: '0.72rem',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 

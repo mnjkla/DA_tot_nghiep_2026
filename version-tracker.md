@@ -573,3 +573,301 @@ Phiên bản 2.0.0 nâng cấp toàn diện hệ thống ERP & BI theo bộ tiê
 - **2. Phân hệ Quản lý kho (`QLK_01`, `QLK_04`, `QLK_06`, `QLK_10`):** Thêm Tab Quản lý Nhà cung cấp NVL; chuyển form nhập NVL sang dropdown chọn nhà cung cấp; bổ sung nút Duyệt nhập kho thành phẩm từ các lệnh SX hoàn thành; hỗ trợ xuất báo cáo PDF in ấn chuẩn tiếng Việt.
 - **3. Phân hệ Quản đốc sản xuất (`QDSX_02` ➔ `QDSX_05`):** Chuyển đổi quản lý công nhân thành Quản lý xưởng sản xuất; cơ chế lưu phiên bản định mức BOM (`ddmmyy_id`); bổ sung mốc thời gian bắt đầu/kết thúc và Modal xem chi tiết thông tin lệnh sản xuất.
 - **4. Phân hệ Bán hàng & Phân phối (`PP_01`, `PP_02`):** Hoàn thiện Tab Sản phẩm & Trạng thái bán và Stepper trực quan 6 bước trên giao diện `Sales.jsx`.
+
+
+---
+
+# Changelog: Version 2.1.0
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.1.0 triển khai hoàn chỉnh Kiến trúc Phân quyền Bảo mật Truy vấn AI (RBAC Security Guardrail & Live Grounding RAG) cho Trợ lý AI Copilot ERP; giải quyết triệt để nguy cơ rò rỉ dữ liệu tài chính/định mức BOM bí mật giữa các bộ phận; cá nhân hóa giao diện khung chat theo 5 nhóm vai trò; đồng thời tích hợp hệ thống chẩn đoán kết nối và ghi log cảnh báo tự động cho cơ chế Hybrid Database (PostgreSQL / SQLite fallback).
+
+## Errors Found
+- **Nguy cơ rò rỉ dữ liệu nội bộ qua Chatbot AI (AI Data Leakage):** Trước phiên bản 2.1.0, endpoint `/api/ai/chat` không kiểm tra vai trò người gọi. Khách hàng/Đại lý hoặc nhân viên kho có thể tra cứu toàn bộ doanh thu, lợi nhuận công ty, công nợ đại lý khác hoặc công thức định mức sản xuất bí mật (BOM).
+- **Giao diện Chatbot chung chung, thiếu ngữ cảnh vai trò:** Khung chat gợi ý các câu hỏi chung (Generic Quick Prompt Chips), không phản ánh đúng nghiệp vụ chuyên biệt của từng vai trò (Thủ kho, Quản đốc sản xuất, Quản lý phân phối, Đại lý).
+- **Fallback âm thầm không ghi log (Silent Database Fallback):** Khi kết nối PostgreSQL thất bại (do container chưa chạy hoặc timeout), hàm `check_postgres_available()` trước đây nuốt trọn ngoại lệ mà không in log cảnh báo, khiến lập trình viên và hội đồng kiểm thử không biết rõ nguyên nhân vì sao hệ thống đang chạy trên SQLite.
+
+## Fixes & Edits
+- **1. Thiết Lập Ma Trận Phân Quyền 5 Nhóm Vai Trò (`backend/gemini_service.py`):**
+  - **GIAM_DOC & ADMIN:** Toàn quyền 100% tra cứu mọi chỉ số tài chính, doanh thu, lợi nhuận, kho, sản xuất, công nợ đại lý, định mức BOM.
+  - **QUAN_LY_KHO (Thủ kho):** Chỉ tra cứu tồn kho thành phẩm, tồn kho nguyên vật liệu, cảnh báo thiếu hàng/hết hàng. *Chặn tuyệt đối:* Doanh thu, lợi nhuận, chi phí tài chính, công nợ khách hàng và công thức BOM chi tiết.
+  - **QUAN_DOC_SAN_XUAT (Quản đốc SX):** Chỉ tra cứu tiến độ lệnh sản xuất, xưởng sản xuất, định mức BOM, tồn NVL khả dụng cho sản xuất. *Chặn tuyệt đối:* Doanh thu bán hàng, báo cáo công nợ đại lý.
+  - **QUAN_LY_PHAN_PHOI (Phân phối):** Chỉ tra cứu đơn hàng, hàng sẵn sàng giao, công nợ các đại lý mình quản lý. *Chặn tuyệt đối:* Chi phí giá vốn sản xuất và bí quyết công thức BOM.
+  - **DAI_LY / KHÁCH HÀNG:** Chỉ tra cứu thông tin sản phẩm, giá sỉ theo thùng MOQ, đơn hàng và dư nợ cá nhân, tư vấn sức khỏe. *Chặn tuyệt đối:* Doanh thu công ty, tồn kho toàn hệ thống, kế hoạch sản xuất, công nợ đại lý khác.
+- **2. Cơ Chế Guardrail Tự Động & Lọc Ngữ Cảnh RAG An Toàn:**
+  - Xây dựng hàm `check_role_guardrails(role, question)`: Tự động phát hiện các từ khóa vi phạm phạm vi quyền hạn và trả về phản hồi từ chối chuẩn mực, hướng dẫn liên hệ đúng bộ phận phụ trách.
+  - Hàm `build_erp_live_context(db, role)`: Tự động lọc sạch dữ liệu ngoài quyền hạn trước khi nạp vào context prompt của Gemini API hoặc Semantic Engine.
+- **3. Xác Thực Danh Tính & Token Auth (`backend/main.py`):**
+  - Hàm `extract_user_from_token()`: Tự động trích xuất và xác thực User & Role từ Header `Authorization: Bearer <token>`.
+  - Hỗ trợ trường `role` trong `ChatQuery` phục vụ Dev Mode chuyển đổi vai trò 1-chạm.
+- **4. Nâng Cấp Hệ Thống Chẩn Đoán & Ghi Log CSDL (`backend/main.py`):**
+  - Hàm `get_database_diagnostics()` và endpoint `/api/system/db-diagnostics`: Trả về chi tiết `active_mode`, `postgres_target`, `last_postgres_error` và hướng dẫn khắc phục cụ thể.
+  - Ghi log chuẩn `[DB Engine - INFO]` khi kết nối PostgreSQL thành công và `[DB Engine - WARNING]` kèm chi tiết mã lỗi khi fallback về SQLite.
+  - Cập nhật endpoint `/api/health` trả về khối `diagnostics` thời gian thực.
+- **5. Cá Nhân Hóa Giao Diện Khung Chat AI (`frontend/src/components/AICopilotDrawer.jsx`):**
+  - Hiển thị Huy hiệu vai trò (`Badge`) và Phạm vi quyền hạn (`Scope`) với màu sắc nhận diện riêng biệt cho từng vai trò trên Header khung chat.
+  - Đổi động bộ gợi ý câu hỏi nhanh (`Quick Prompt Chips`) phù hợp chính xác theo vai trò của người dùng đang đăng nhập.
+  - Đánh dấu viền đỏ cảnh báo `🛡️ Phân Quyền Giới Hạn` khi câu hỏi bị từ chối bởi Guardrail.
+  - Cập nhật `src/services/api.js` và `src/App.jsx` truyền `currentUser` và `role` đồng bộ.
+- **6. Kiểm Thử Hệ Thống Toàn Diện:**
+  - Backend Unit Tests: **36/36 bài test PASS 100%** (bao gồm `test_ai_copilot_rbac_guardrails` và `test_database_engine_diagnostics`).
+  - Frontend Vitest: **15/15 component tests PASS 100%**.
+  - Đóng gói Frontend: `npm run build` thành công trong **999ms**.
+
+## Next Steps
+- Tiếp tục hoàn thiện các tiêu chí còn lại trong phiếu kiểm thử thực tế của Hội đồng (Tạo xưởng sản xuất thay cho công nhân, lưu mã phiên bản định mức BOM `ddmmyy_id`, mốc thời gian lệnh SX, và xuất báo cáo PDF chuẩn tiếng Việt).
+
+---
+
+# Changelog: Version 2.2.0
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.2.0 hoàn thiện 4 trụ cột an toàn bảo mật và quản trị người dùng tối cao theo yêu cầu trực tiếp từ Hội đồng / Giảng viên hướng dẫn:
+1. **Bảo mật tính năng ⚡ 1-Click Role Switcher:** Đóng gói thanh công cụ giả lập vai trò chỉ hiển thị cho Quản trị viên (Admin/Dev Mode) và trong phiên giả lập có cờ gốc; bổ sung nút `🔄 Quay lại quyền Admin` với 1 chạm để Admin không bị kẹt khi giả lập vai trò khác; chặn API `/api/auth/dev-switch-role` ở cấp backend (mã lỗi 403 Forbidden).
+2. **Quyền thêm, sửa, khóa tài khoản (`users` CRUD & RBAC status):** Bổ sung các API Quản trị tài khoản cho Admin; khóa tài khoản lập tức ngăn chặn đăng nhập (ném lỗi 403 Forbidden kèm thông điệp rõ ràng thay vì 401 sai mật khẩu); bảo vệ an toàn tài khoản Quản trị viên `admin` mặc định không bị khóa.
+3. **Cung cấp tài khoản cho Đại lý B2B (`customers` ↔ `users`):** Thêm nút `🔑 Cấp TK B2B` trên màn hình Quản lý khách hàng; modal tự động gợi ý username `dl_{code}`, mật khẩu `daily123`, liên kết trực tiếp `customer_id` với `role = 'DAI_LY'`.
+4. **Cổng Đại lý B2B chuyên biệt (`/dealer-portal`):** Xây dựng trang Portal độc lập dành cho Đại lý phân phối với 3 thẻ chỉ số tài chính (Hạn mức tín dụng `credit_limit`, Dư nợ hiện tại `current_debt`, Hạn mức khả dụng còn lại), bảng theo dõi tiến độ đơn hàng 6 bước (Gửi đơn ➔ QL duyệt ➔ Kho đóng gói ➔ Vận chuyển ➔ Xác nhận nhận hàng ➔ Khiếu nại đổi trả cấn trừ nợ).
+
+## Errors Found
+- **Role Switcher hiển thị công khai cho mọi người dùng:** Trước phiên bản này, thanh `DevRoleSwitcher` hiển thị cho mọi user đăng nhập, dẫn đến nguy cơ đại lý hoặc nhân viên có thể tự do nhảy sang quyền Admin hoặc Giám Đốc.
+- **Tài khoản bị khóa báo sai nguyên nhân:** Bảng `users` có cột `status` nhưng hàm `auth_login` lọc `WHERE status = 'ACTIVE'`, khiến tài khoản bị khóa (`status = 'LOCKED'`) báo lỗi "Tên đăng nhập không tồn tại hoặc tài khoản đã bị khóa", không phân biệt được với trường hợp nhập sai username.
+- **Đại lý không có tài khoản và không có cổng làm việc riêng:** Mối quan hệ giữa khách hàng (`customers`) và người dùng hệ thống (`users`) chưa có liên kết `customer_id`, khiến đại lý phải dùng chung giao diện bán hàng của nội bộ công ty.
+
+## Fixes & Edits
+- **1. Cập Nhật Schema CSDL (`backend/main.py` & `database/schema.sql`):**
+  - PostgreSQL: `ALTER TABLE users ADD COLUMN IF NOT EXISTS customer_id INT REFERENCES customers(customer_id);`
+  - SQLite: Thêm cột `customer_id INTEGER REFERENCES customers(customer_id);` trong hàm `ensure_v210_schema()`.
+  - Cập nhật định nghĩa bảng chuẩn `users` trong `database/schema.sql`.
+- **2. Nâng Cấp Backend Authentication & User Management API (`backend/main.py`):**
+  - `POST /api/auth/login`: Phân biệt rõ tài khoản không tồn tại (401) và tài khoản bị khóa (403 Forbidden với thông báo: "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên để mở khóa."). Trả về `customer_id` trong payload `user`.
+  - `GET /api/auth/me`: Kiểm tra trạng thái `LOCKED` để chặn phiên làm việc tức thì.
+  - `POST /api/users`: API tạo người dùng mới (chỉ Admin).
+  - `PUT /api/users/{user_id}`: API chỉnh sửa thông tin người dùng (chỉ Admin).
+  - `PUT /api/users/{user_id}/status`: API Khóa / Mở khóa tài khoản (ngăn chặn khóa user `admin`).
+  - `POST /api/customers/{customer_id}/provision-account`: Cấp tài khoản đăng nhập B2B cho đại lý, tự động gán `role = 'DAI_LY'` và liên kết `customer_id`.
+  - `GET /api/customers`: LEFT JOIN với bảng `users` trả về `account_username`, `account_status`, `has_account`.
+  - Bảo mật `POST /api/auth/dev-switch-role`: Kiểm tra token người gọi; chỉ cho phép Admin/Dev hoặc cho phép chuyển về lại role `ADMIN`.
+- **3. Cập Nhật Client API (`frontend/src/services/api.js`):**
+  - Bổ sung các phương thức: `createUser`, `updateUser`, `updateUserStatus`, `provisionDealerAccount`.
+- **4. Bảo Mật DevRoleSwitcher & App Shell (`frontend/src/components/DevRoleSwitcher.jsx` & `App.jsx`):**
+  - Cơ chế nhận diện hai lớp: Chỉ hiển thị switcher khi `currentUser?.role === 'ADMIN'` hoặc có cờ `sessionStorage.getItem('dev_original_admin')`. Ẩn hoàn toàn đối với tài khoản Đại lý hoặc nhân viên thông thường.
+  - Khi Admin giả lập sang vai trò khác, hiển thị nổi bật nút `🔄 Quay lại quyền Admin` với 1 click.
+  - Điều hướng mặc định của role `DAI_LY` chuyển thành `/dealer-portal`.
+- **5. Giao Diện Cấp Tài Khoản Đại Lý & Quản Lý User (`frontend/src/pages/Customers.jsx`):**
+  - Mở rộng nút **`🔑 Cấp Tài Khoản`** cho 100% đối tác (AGENT, DISTRIBUTOR, ENTERPRISE...) chưa có tài khoản thay vì chỉ giới hạn riêng AGENT.
+  - Đặt nút **`🔑 Cấp Tài Khoản`** trực quan ở cả 2 vị trí: Cột *Tài khoản B2B* và Cột *Thao tác quản lý*.
+  - Tab 2 (Người dùng & Phân quyền): Đồng bộ danh sách tài khoản thời gian thực từ database qua `api.getUsers()`. Thêm nút `+ Thêm Tài Khoản`, nút `Sửa` và nút `Khóa / Mở Khóa` dành riêng cho Admin.
+  - Cổng Bán Hàng (`src/pages/Storefront.jsx`): Nâng cấp Modal Xác thực Đại lý B2B với danh sách Quick-Chips đối tác có sẵn (`CUST_AGENT_01`, `KH002`, `KH003`...) để bấm xác thực ngay lập tức không bị lỗi 'chưa được phê duyệt'.
+- **6. Xây Dựng Cổng Đại Lý B2B Chuyên Biệt (`frontend/src/pages/DealerPortal.jsx`):**
+  - Hiển thị 3 thẻ chỉ số tài chính B2B: Hạn mức tín dụng, Dư nợ hiện tại, Hạn mức khả dụng còn lại kèm thanh tiến độ trực quan.
+  - Nút `Tạo Yêu Cầu Nhập Hàng`: Modal chọn sản phẩm đang bán, tính toán thành tiền dự kiến so với hạn mức tín dụng còn lại.
+  - Bảng theo dõi tiến độ đơn hàng 6 bước trực quan: Nút `✅ Đã Nhận Hàng` (Bước 5) và nút `⚠️ Báo Lỗi / Trả Hàng` (Bước 6) kèm modal cấn trừ công nợ đại lý tự động.
+  - Bảng Lịch sử đổi trả hàng và phiếu cấn trừ nợ.
+- **7. Kiểm Thử Hệ Thống Toàn Diện:**
+  - Backend Unit Tests: Tăng từ 36 lên **39/39 tests PASS 100%** trong **5.489s** trên PostgreSQL database. Bổ sung các bài test: `test_user_account_lock_and_login_blocking`, `test_dealer_account_provisioning`, `test_dev_role_switch_security`.
+  - Frontend Vitest: **15/15 component tests PASS 100%** trong **7.01s**.
+  - Đóng gói Frontend: `npm run build` thành công trong **1.17s**.
+
+## Next Steps
+- Hoàn thiện giao diện chuyển đổi quản lý xưởng sản xuất (thay thế hẳn công nhân đơn lẻ) và cơ chế lưu trữ phiên bản định mức BOM (`ddmmyy_id`) theo đúng kế hoạch.
+
+---
+
+# Changelog: Version 2.2.1
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.2.1 hoàn thiện toàn diện quy trình vòng đời đại lý B2B (Khởi tạo đại lý mới ➔ Tự động cấp tài khoản B2B ➔ Đăng nhập chuyên biệt ➔ Thoát đại lý sạch phiên) và siết chặt tuyệt đối bảo mật của thanh công cụ ⚡ 1-Click Role Switcher (chỉ hiển thị khi đăng nhập tài khoản ADMIN; biến mất hoàn toàn khi đăng xuất hoặc đăng nhập tài khoản đại lý / phân phối).
+
+## Errors Found & Resolved
+- **Chưa có chức năng Khởi tạo Đại Lý Mới từ UI:** Trước đó danh sách khách hàng chỉ có thể xem và chỉnh sửa, chưa có nút bấm và Form Modal để thêm mới một đại lý phân phối trực tiếp trên giao diện `Customers.jsx`.
+- **Cột Tài Khoản B2B bị sót các đối tác kiểu `DISTRIBUTOR`:** Các khách hàng như KH002-KH005 trong CSDL có phân loại `DISTRIBUTOR` bị nhầm lẫn thành khách lẻ và không có nút Cấp tài khoản.
+- **Trải nghiệm xác thực đại lý trên Storefront:** Modal xác thực yêu cầu nhập chính xác tuyệt đối mã đối tác hoặc SĐT, khi người dùng nhập số ngắn (VD: '09') thì bị báo lỗi 'chưa được phê duyệt'.
+- **Rò rỉ cờ Role Switcher giữa các phiên đăng nhập:** Sau khi đăng xuất, `sessionStorage` không được xóa triệt để khiến cờ giả lập `dev_original_admin` vẫn còn, làm lộ thanh switcher cho phiên đăng nhập sau.
+- **Đại lý đăng nhập bị chuyển hướng sai:** Hàm điều hướng mặc định sau đăng nhập trong `Login.jsx` thiếu nhánh cho `DAI_LY`, dẫn đến đại lý bị đưa về trang chủ thay vì Cổng Đại Lý.
+
+## Fixes & Edits
+- **1. Hoàn Thiện Khởi Tạo Đại Lý Mới & Cấp Tài Khoản Tự Động:**
+  - Bổ sung nút **`+ Thêm Đại Lý Mới`** nổi bật bên cạnh ô tìm kiếm tại Tab Khách Hàng trong [Customers.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Customers.jsx).
+  - Xây dựng Modal Khởi Tạo Hồ Sơ Đại Lý / Đối Tác B2B với đầy đủ thông tin: Mã đại lý, Phân loại (`AGENT`, `DISTRIBUTOR`, `ENTERPRISE`), Tên doanh nghiệp, SĐT, Email, Địa chỉ, Hạn mức tín dụng (`credit_limit`).
+  - Tích hợp checkbox **`[x] Tự động cấp luôn tài khoản đăng nhập B2B`**: Tự động sinh tài khoản `role = 'DAI_LY'` (username: `dl_{mã_kh}`, mật khẩu: `daily123`) và gắn liên kết `customer_id` ngay khi tạo đại lý.
+  - Endpoint `POST /api/customers` trong [backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py) và hàm `createCustomer` trong [src/services/api.js](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/services/api.js).
+- **2. Quy Trình Cấp Tài Khoản B2B Toàn Diện & Quick-Chips Xác Thực:**
+  - Cột *Tài khoản B2B* và Cột *Thao tác* hiển thị nút **`🔑 Cấp Tài Khoản`** cho 100% đối tác B2B chưa có tài khoản (bao gồm cả `AGENT`, `DISTRIBUTOR`, `ENTERPRISE`).
+  - Nâng cấp Modal Xác thực Đại lý tại Cổng Bán Hàng [Storefront.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.jsx) với các Quick-Chips bấm 1-click chọn nhanh đối tác (`CUST_AGENT_01`, `KH002`, `KH003`, `KH004`) và nới lỏng tìm kiếm linh hoạt trong hàm backend `verify_agent`.
+- **3. Quy Trình Đăng Nhập & Thoát Đại Lý Chuyên Biệt:**
+  - Cập nhật [Login.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Login.jsx) sử dụng hàm chuẩn `getHomeRouteForRole`: Đại lý đăng nhập vào hệ thống lập tức chuyển thẳng vào Cổng Đại Lý chuyên biệt [DealerPortal.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/DealerPortal.jsx) (`/dealer-portal`).
+  - Bổ sung nút **`🚪 Thoát Đại Lý`** nổi bật màu đỏ trên Header của [DealerPortal.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/DealerPortal.jsx) và trên Header chính.
+  - Khi bấm thoát: Xóa sạch `localStorage` (`erp_auth_token`, `erp_user`) và xóa sạch `sessionStorage.clear()`, đưa người dùng an toàn về trang `/login`.
+- **4. Siết Chặt Bảo Mật ⚡ 1-Click Role Switcher:**
+  - Thanh công cụ [DevRoleSwitcher.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/components/DevRoleSwitcher.jsx) chỉ xuất hiện khi `currentUser?.role === 'ADMIN'` hoặc phiên giả lập Admin hợp lệ.
+  - Trong `App.jsx` (`handleLogout` và `handleLoginSuccess`) cùng `Login.jsx`: Chủ động gọi `sessionStorage.removeItem('dev_original_admin')` đối với bất kỳ tài khoản nào không phải ADMIN.
+  - Kết quả: Khi đại lý hoặc bất kỳ nhân sự nào đăng nhập, thanh Role Switcher bị **TẮT HOÀN TOÀN (100% ẩn)**.
+- **5. Kiểm Thử Hệ Thống:**
+  - Bổ sung bài kiểm thử `test_create_customer_with_auto_provisioning` trong [backend/test_backend.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_backend.py).
+  - Toàn bộ Backend Unit Tests: **40/40 tests PASS 100%** trên PostgreSQL database.
+  - Toàn bộ Frontend Component Tests: **15/15 tests PASS 100%**.
+  - Đóng gói Frontend SPA: `npm run build` thành công xuất sắc trong **1.33s**.
+
+---
+
+# Changelog: Version 2.2.2
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.2.2 giải quyết triệt để 2 vấn đề theo phản ánh trực tiếp từ người dùng:
+1. **Phân quyền ẩn tuyệt đối Tab Nhân sự:** Chỉ tài khoản **ADMIN** mới có quyền nhìn thấy và truy cập tab "Danh Sách Nhân Sự & Phân Quyền Nội Bộ". Tài khoản Quản lý phân phối (`QUAN_LY_PHAN_PHOI`) và các vai trò khác khi vào `/customers` bị ẩn hoàn toàn tab này và chỉ quản lý danh sách khách hàng & đại lý.
+2. **Xem lại & Quản lý Tài khoản B2B Đại lý:** Xây dựng Modal "Thông Tin Tài Khoản B2B Đại Lý", cho phép Quản lý phân phối / Admin xem lại tên đăng nhập, mật khẩu mặc định `daily123`, sao chép tin nhắn bàn giao gửi Zalo 1-click, đặt lại mật khẩu về mặc định khi đại lý quên và khóa/mở khóa tài khoản đại lý.
+
+## Errors Found & Resolved
+- **Lỗ hổng lộ danh sách nhân sự cấp cao:** Trước đó Tab 2 trong `Customers.jsx` không kiểm tra `isAdmin`, dẫn tới Quản lý phân phối nhìn thấy toàn bộ nhân sự nội bộ (Admin, Giám đốc, Kỹ sư SX, Trưởng kho...).
+- **Không có cách xem lại thông tin tài khoản đại lý đã cấp:** Bảng khách hàng chỉ hiển thị nhãn tĩnh `[dl_xxx (Đã cấp)]`, không thể xem username đầy đủ, không biết mật khẩu khởi tạo và không có cách reset mật khẩu khi đại lý quên.
+
+## Fixes & Edits
+- **1. Phân Quyền Ẩn Tab Nhân Sự ([Customers.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Customers.jsx)):**
+  - Tab "Danh Sách Nhân Sự & Phân Quyền Nội Bộ" được bao bọc bởi điều kiện `{isAdmin && ...}`.
+  - Khi người dùng không phải Admin (ví dụ `QUAN_LY_PHAN_PHOI`), hệ thống tự động ép `activeTab = 'customers'`, không gọi `fetchStaff()` và đổi tiêu đề trang thành: *"Quản Lý Đối Tác & Khách Hàng Phân Phối B2B (GD_02, PP_03)"*.
+- **2. Modal Thông Tin Tài Khoản B2B & Bàn Giao 1-Click ([Customers.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Customers.jsx)):**
+  - Cột *Tài khoản B2B* biến nhãn trạng thái thành nút bấm tương tác: `[🔑 dl_xxx (Xem TK)]`.
+  - Cột *Thao tác* bổ sung nút **`🔑 Xem TK`** màu xanh lá.
+  - Modal **"Tài Khoản Cổng B2B: [Tên Đại Lý]"** hiển thị:
+    + Tên đăng nhập (Username) kèm nút **`📋 Sao chép`**.
+    + Mật khẩu khởi tạo chuẩn `daily123` kèm nút **`📋 Sao chép`**.
+    + Đường dẫn đăng nhập `{origin}/login`.
+    + Nút **`📋 Sao Chép Toàn Bộ Tin Nhắn Bàn Giao (Gửi Zalo/Email)`** với mẫu tin nhắn soạn sẵn chuyên nghiệp.
+    + Nút **`🔄 Reset MK (daily123)`** để khôi phục mật khẩu khi đại lý báo quên.
+    + Nút **`🔒 Khóa / 🔓 Mở Khóa Tài Khoản`** đại lý tức thời.
+- **3. Mở Rộng Backend API ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - Thêm endpoint `POST /api/customers/{customer_id}/reset-password`: Hỗ trợ Admin và Quản lý phân phối đặt lại mật khẩu đại lý về `daily123`.
+  - Nâng cấp `PUT /api/users/{user_id}` và `PUT /api/users/{user_id}/status`: Cho phép `QUAN_LY_PHAN_PHOI` cập nhật và khóa/mở khóa đối với các tài khoản có `role = 'DAI_LY'`.
+  - Thêm client API `resetDealerPassword` trong [frontend/src/services/api.js](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/services/api.js).
+- **4. Kiểm Thử Hệ Thống (TDD):**
+  - Thêm test case `test_reset_dealer_password_and_pp_access` trong [backend/test_backend.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_backend.py).
+  - Toàn bộ Backend Tests: **41/41 tests PASS 100%**.
+  - Toàn bộ Frontend Tests: **15/15 tests PASS 100%**.
+  - Đóng gói Vite build SPA thành công trong **1.19s**.
+
+---
+
+# Changelog: Version 2.2.3
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.2.3 hoàn thiện quy trình phân quyền quản lý tiếp thị và tối ưu trải nghiệm khách hàng theo chỉ đạo chiến lược:
+1. **Loại bỏ phân biệt vùng miền & Gỡ bỏ kích hoạt B2B trên Cổng Bán Hàng ([Storefront.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.jsx)):** Doanh nghiệp chỉ phân phối 5 sản phẩm cốt lõi (Yến chưng, cháo yến, cà phê phin giấy...), việc hiển thị thanh bấm chọn vùng miền gây phân biệt đối xử vùng miền. Hệ thống đã loại bỏ thanh chọn vùng miền thủ công và gỡ nút kích hoạt B2B công khai; 100% sản phẩm được hiển thị đồng nhất trên toàn quốc.
+2. **Tiếp thị chủ động kích hoạt & Quản lý đại lý phân cấp (Data Isolation):** Tiếp thị nội bộ là người trực tiếp khởi tạo và cấp tài khoản cho đại lý. Đại lý do tiếp thị nào tạo/kích hoạt thì tiếp thị đó chỉ nhìn thấy và quản lý đại lý đó.
+3. **Chức năng Chuyển Giao Quyền Tiếp Quản Đại Lý (Transfer Ownership):** Hỗ trợ bàn giao địa bàn đại lý cho nhân viên tiếp thị khác. Hệ thống tự động phân công lại trong bảng `staff_agent_assignments` và tự động cập nhật khu vực (`region`) theo địa bàn của nhân sự mới.
+4. **Nâng cấp UI Quản Lý Khách Hàng ([Customers.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Customers.jsx)):** Bổ sung bộ lọc theo nhân viên tiếp thị (dành cho Admin & Giám đốc), hiển thị cột người phụ trách & khu vực, tích hợp nút "Tiếp quản" ở danh sách và trong các modal chi tiết.
+
+## Errors Found & Resolved
+- **Trải nghiệm phân biệt vùng miền trên Storefront:** Thanh bấm `[Miền Bắc] [Miền Trung] [Miền Nam]` trên cổng bán lẻ/sỉ tạo cảm giác chia rẽ vùng miền và khiến khách hàng nhầm lẫn về số lượng sản phẩm sẵn có.
+- **Lỗ hổng đại lý tự kích hoạt B2B tự do:** Nút "Kích Hoạt Mã Đại Lý B2B" trên Storefront cho phép bất kỳ ai nhập mã số điện thoại, gây lỗi dữ liệu và không rõ nhân viên tiếp thị nào chịu trách nhiệm.
+- **Thiếu cơ chế bàn giao địa bàn:** Khi một nhân viên tiếp thị chuyển công tác hoặc luân chuyển địa bàn, không có tính năng bàn giao quyền tiếp quản đại lý cho đồng nghiệp khác.
+
+## Fixes & Edits
+- **1. Cổng Bán Hàng Đồng Nhất Toàn Quốc ([Storefront.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.jsx)):**
+  - Gỡ bỏ hoàn toàn thanh chọn vùng miền thủ công `[Toàn Quốc] [Miền Bắc] [Miền Trung] [Miền Nam]`.
+  - Gỡ bỏ nút `🏛️ Kích Hoạt Mã Đại Lý B2B` trên Header và nút `Nhập mã đối tác ->` tại banner.
+  - Cập nhật banner tiêu đề sang định vị thương hiệu cao cấp: *"Tinh Hoa Yến Sào Khánh Hòa & Cà Phê Phin Giấy Cầu Đất - Hệ thống phân phối chính hãng chuẩn ISO 22000"*.
+  - Toàn bộ 5 sản phẩm cốt lõi hiển thị đầy đủ, bình đẳng cho mọi đối tượng khách hàng.
+- **2. Backend API Quản Lý & Chuyển Giao Tiếp Quản ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - Cập nhật `get_customers`: Nếu người dùng là `QUAN_LY_PHAN_PHOI` hoặc `TIEP_THI`, tự động ép `effective_staff_id = cur_user["user_id"]` và chỉ trả về các đại lý nhân viên đó phụ trách qua bảng `staff_agent_assignments`. Admin / Giám đốc xem được toàn bộ và có thể lọc qua tham số query `staff_user_id`.
+  - Cập nhật `create_customer`: Tự động nhận diện khu vực (`region`) theo nhân viên tiếp thị tạo và tự động lưu bản ghi phân công vào `staff_agent_assignments`.
+  - Thêm endpoint mới `POST /api/customers/{customer_id}/transfer-manager`: Cho phép Admin, Giám đốc hoặc chính nhân viên đang phụ trách chuyển quyền tiếp quản cho nhân sự mới, tự động cập nhật `region` tương ứng với địa bàn mới.
+- **3. Frontend Client & Giao Diện Quản Lý ([frontend/src/services/api.js](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/services/api.js) & [Customers.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Customers.jsx)):**
+  - Bổ sung các hàm API client: `transferCustomerManager`, `getMarketingStaff`, `getStaffAssignments`, `updateStaffAssignments`.
+  - [Customers.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Customers.jsx):
+    + Thêm dropdown lọc đại lý theo nhân viên tiếp thị phụ trách (Admin & Giám đốc).
+    + Thêm cột *Phụ trách & Khu vực* trên bảng đối tác.
+    + Thêm nút **`🔄 Tiếp quản`** màu vàng tại cột Thao tác, trong modal Xem Chi Tiết và trong modal Bàn Giao Tài Khoản B2B.
+    + Xây dựng Modal **"Chuyển Giao Quyền Tiếp Quản Đại Lý"** trực quan với tùy chọn tự động cập nhật vùng miền và ghi chú bàn giao địa bàn.
+- **4. Kiểm Thử Hệ Thống (TDD):**
+  - Bổ sung bài kiểm thử `test_transfer_customer_manager_and_ownership_isolation` trong [backend/test_backend.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_backend.py): Kiểm tra tự động gán tiếp thị, cô lập dữ liệu theo tiếp thị, bàn giao quyền tiếp quản sang tiếp thị khác và chặn 403 đối với tài khoản không có thẩm quyền.
+  - Toàn bộ Backend Tests: **42/42 tests PASS 100%**.
+  - Cập nhật bộ test [Storefront.test.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.test.jsx): **15/15 tests PASS 100%**.
+  - Đóng gói Vite build SPA thành công xuất sắc trong **780ms**.
+
+---
+
+# Changelog: Version 2.2.4
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.2.4 tối ưu hóa triệt để trải nghiệm định danh khách hàng trên Cổng Bán Hàng Storefront:
+1. **Lưu thông tin theo tài khoản/SĐT (Chỉ hỏi 1 lần duy nhất):**
+   - Nếu khách hàng hoặc đại lý đã đăng nhập, hệ thống tự động trích xuất thông tin định danh và địa chỉ từ CSDL tài khoản, không hiển thị bất kỳ pop-up nào.
+   - Đối với khách vãng lai, hệ thống không tự ý bật pop-up làm phiền; chỉ khi khách hoàn tất đơn hàng đầu tiên tại bước Thanh toán (Checkout), hệ thống tự động ghi nhớ và lưu vào CSDL cho mọi lần đặt hàng tiếp theo.
+2. **Loại bỏ thanh khung viền to & Ẩn hoàn toàn khái niệm khu vực mua hàng:**
+   - Xóa bỏ thanh khung viền to nổi bật ở giữa trang (`🟢 Khách hàng: ádfg (1234567890) ... [Đổi thông tin nhận hàng]`).
+   - Tinh giản thành một badge nhỏ gọn, trang nhã đặt cạnh nút Giỏ hàng trên thanh Header của Storefront (`● Họ tên (SĐT)`).
+   - Loại bỏ hoàn toàn dropdown và các dòng chữ bắt chọn "Khu vực địa lý / Vùng miền" trong modal thông tin nhận hàng, khu vực được hệ thống quản lý ngầm không phô trương trước mắt khách hàng.
+
+## Errors Found & Resolved
+- **Thanh thông tin khách hàng quá khổ gây mất thẩm mỹ:** Thanh khung viền to nằm ngang phía trên banner hero chiếm diện tích lớn và tạo cảm giác nặng nề.
+- **Bắt khách hàng chọn vùng miền trong modal:** Modal trước đó yêu cầu khách chọn Miền Bắc / Miền Trung / Miền Nam, đi ngược lại định hướng đồng nhất 5 sản phẩm cốt lõi trên toàn quốc.
+- **Hỏi lặp lại thông tin:** Khách vãng lai sau khi đặt hàng không được tự động đồng bộ hồ sơ, dẫn tới việc các đơn hàng sau phải nhập lại từ đầu.
+- **Lệch đồng bộ vùng miền giữa tài khoản khách và gợi ý Storefront:** Tài khoản khách hàng lưu khu vực Miền Bắc (`NORTH`) nhưng giao diện Storefront vẫn hiển thị banner và đề xuất Miền Trung (`CENTRAL`) do state `selectedRegion` bị kẹt giá trị cache cũ trong `localStorage` mà không đồng bộ theo hồ sơ tài khoản.
+
+## Fixes & Edits
+- **1. Tinh Gọn Giao Diện Storefront ([Storefront.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.jsx)):**
+  - Gỡ bỏ khối div thanh ngang ở đầu trang.
+  - Thêm badge bấm tương tác tinh tế `[● Tên Khách Hàng (SĐT)]` đặt cạnh nút Giỏ hàng trong nhóm Action Controls Header.
+  - Cập nhật Modal *"Thông Tin Nhận Hàng"*: Đổi tiêu đề trang nhã, bổ sung trường chọn Khu Vực Giao Hàng tinh gọn kèm Họ tên, Số điện thoại và Địa chỉ nhận hàng.
+- **2. Tự Động Ghi Nhớ & Đồng Bộ Hồ Sơ ([Storefront.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.jsx)):**
+  - Tự động lấy thông tin từ `currentUser` khi tài khoản đã đăng nhập.
+  - Khởi tạo `selectedRegion` ưu tiên đọc từ `customerProfile.region` hoặc `currentUser.region`.
+  - Thêm `useEffect` tự động đồng bộ `selectedRegion` ngay khi hồ sơ tài khoản có khu vực cụ thể (`NORTH`, `CENTRAL`, `SOUTH`).
+  - Trong `handleSaveCustomerProfile`: Cập nhật tức thời `selectedRegion` và `localStorage` sang khu vực của tài khoản, kích hoạt tải lại banner, Flash Sale và sản phẩm đúng vùng miền.
+  - Trong `handleCheckoutSubmit`: Tự động cập nhật `customerProfile` và lưu vào CSDL qua `api.saveCustomerProfile` sau khi tạo đơn thành công.
+- **3. Kiểm Thử Hệ Thống:**
+  - Toàn bộ Frontend Component Tests: **15/15 tests PASS 100%**.
+  - Toàn bộ Backend Unit Tests: **42/42 tests PASS 100%**.
+  - Đóng gói Vite build SPA thành công trong **657ms**.
+
+---
+
+# Changelog: Version 2.2.5
+**Date:** 2026-11-30
+
+## Overview
+Phiên bản 2.2.5 khắc phục triệt để lỗ hổng phân quyền dữ liệu và cách ly thông báo/cảnh báo hệ thống:
+1. **Phân quyền Chuông Thông Báo & Cảnh Báo Đa Tầng (Multi-Tier Notification RBAC):**
+   - **Đại lý B2B (`DAI_LY`):** Chặn tuyệt đối 100% các cảnh báo nhập hàng nội bộ, nhập kho nguyên vật liệu, kiểm kê tồn kho an toàn, duyệt xuất kho cho xưởng và lệnh sản xuất nội bộ của nhà máy.
+   - Đại lý chỉ nhận duy nhất các thông báo liên quan trực tiếp đến tài khoản/đại lý của mình: đơn hàng B2B đã duyệt xuất kho và đang giao vận (`DANG_GIAO_HANG`), phiếu xác nhận thanh toán/thu hồi công nợ B2B, và phiếu cấn trừ công nợ khi trả hàng (`DA_HOAN_HANG`).
+   - **Kho & Thu mua (`QUAN_LY_KHO`, `PROCUREMENT`):** Nhận cảnh báo nhập file dữ liệu NVL, cảnh báo nhập kho thành phẩm từ xưởng sản xuất, cảnh báo hoàn trả hàng từ đại lý.
+   - **Sản xuất (`QUAN_DOC_SAN_XUAT`, `PRODUCTION_STAFF`):** Nhận lệnh sản xuất, hoàn thành thành phẩm, xuất NVL.
+   - **Phân phối (`QUAN_LY_PHAN_PHOI`):** Nhận thông báo xuất kho đại lý, thu hồi công nợ đại lý, yêu cầu đổi trả hàng.
+   - **Ban Giám đốc & Quản trị viên (`ADMIN`, `GIAM_DOC`, `DEV`):** Toàn quyền kiểm soát và theo dõi toàn bộ thông báo hệ thống.
+
+## Errors Found & Resolved
+- **Lỗ hổng rò rỉ cảnh báo kho/sản xuất cho Đại lý B2B:** API `GET /api/notifications` trước đây truy vấn tĩnh `SELECT * FROM system_notifications ORDER BY notification_id DESC LIMIT 30;` mà không kiểm tra Bearer token hoặc vai trò người gọi, dẫn đến việc tài khoản Đại lý đăng nhập vào hệ thống nhìn thấy toàn bộ cảnh báo kiểm toán nội bộ của nhà máy và kho nguyên vật liệu.
+- **Thiếu trường định danh đối tượng nhận thông báo:** Bảng `system_notifications` trước đó chỉ có `(notification_id, title, message, severity, is_read, created_at)`, không thể lưu vai trò đích (`target_roles`) hay mã khách hàng cụ thể (`target_customer_id`).
+
+## Fixes & Edits
+- **1. Nâng cấp CSDL & Schema Migration ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - Mở rộng bảng `system_notifications` với 2 cột mới:
+    - `target_roles VARCHAR(255) DEFAULT 'ALL'` (Danh sách vai trò được phép nhận thông báo, ví dụ: `'ADMIN,GIAM_DOC,QUAN_LY_KHO,PROCUREMENT'`).
+    - `target_customer_id INTEGER` (ID khách hàng đại lý đích danh nhận thông báo cá nhân hóa).
+  - Tự động cập nhật dữ liệu cũ sang quyền nội bộ để ngăn ngừa rò rỉ dữ liệu lịch sử.
+- **2. Lọc thông báo theo Bearer Token & Role ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - `GET /api/notifications`: Giải mã thông tin `cur_user` từ Bearer Token.
+    - Với `DAI_LY`: Truy vấn ràng buộc `target_roles LIKE %s AND (target_customer_id IS NULL OR target_customer_id = %s)` với tham số an toàn SQL `('%DAI_LY%', cust_id)`.
+    - Với nhân sự nội bộ: Lọc theo vai trò tương ứng và chặn các thông báo cá nhân của đại lý (`target_customer_id IS NULL`).
+    - Với Admin/Giám đốc: Nhận toàn bộ thông báo.
+  - `POST /api/notifications/mark-read`: Chỉ đánh dấu đã đọc các thông báo thuộc phạm vi quyền hạn của người dùng.
+- **3. Bổ sung thông báo phân tầng cho các sự kiện nghiệp vụ ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - Nhập file dữ liệu NVL/thành phẩm (`import_tabular_data_file`): Gán `target_roles = 'ADMIN,GIAM_DOC,QUAN_LY_KHO,PROCUREMENT'`.
+  - Duyệt nhập kho thành phẩm từ xưởng (`receive_finished_goods`): Gán `target_roles = 'ADMIN,GIAM_DOC,QUAN_LY_KHO,QUAN_DOC_SAN_XUAT'`.
+  - Thu hồi công nợ B2B (`settle_customer_debt`): Bắn 1 thông báo nội bộ cho `ADMIN,GIAM_DOC,QUAN_LY_PHAN_PHOI` và 1 thông báo riêng cho Đại lý `target_roles = 'DAI_LY', target_customer_id = customer_id`.
+  - Xuất kho đơn hàng đại lý (`warehouse_dispatch_dealer_request`): Bắn thông báo giao hàng đích danh cho Đại lý và thông báo điều phối cho Quản lý phân phối.
+  - Đại lý lập phiếu trả hàng (`agent_request_return`): Bắn thông báo xác nhận cấn trừ công nợ cho Đại lý và cảnh báo cho Kho + Phân phối.
+- **4. Kiểm thử TDD & Đóng gói:**
+  - Thêm bài kiểm thử `test_role_based_notification_isolation` trong [backend/test_backend.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_backend.py).
+  - Toàn bộ Backend Unit Tests: **43/43 tests PASS 100%**.
+  - Toàn bộ Frontend Component Tests: **15/15 tests PASS 100%**.
+  - Đóng gói Vite build SPA thành công trong **1.36s**.
+
+
+

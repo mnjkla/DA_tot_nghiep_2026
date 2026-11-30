@@ -60,7 +60,7 @@ describe('Storefront B2B/B2C Commerce & Geo-Personalization UI Flow', () => {
     })
   })
 
-  it('renders products, Flash Sale countdown, regional switcher and allows adding a case to cart', async () => {
+  it('renders products, Flash Sale countdown, category switcher and allows adding a case to cart', async () => {
     const addToast = vi.fn()
     render(
       <MemoryRouter>
@@ -72,11 +72,10 @@ describe('Storefront B2B/B2C Commerce & Geo-Personalization UI Flow', () => {
       expect(screen.getByText('Yến Lọ Chưng Đường Phèn 70ml')).toBeInTheDocument()
     })
 
-    // Switch region to Miền Bắc
-    const northBtn = screen.getByRole('button', { name: /Miền Bắc/i })
-    fireEvent.click(northBtn)
+    // Filter by Category: Tổ Yến Cao Cấp
+    const catBtn = screen.getByRole('button', { name: /Tổ Yến Cao Cấp/i })
+    fireEvent.click(catBtn)
     await waitFor(() => {
-      expect(api.getStoreProducts).toHaveBeenCalledWith('NORTH')
       expect(screen.getByText('+1 Thùng (24)')).toBeInTheDocument()
     })
 
