@@ -241,6 +241,7 @@ CREATE TABLE users (
     role VARCHAR(30) NOT NULL,
     email VARCHAR(100),
     status VARCHAR(20) DEFAULT 'ACTIVE',
+    customer_id INT REFERENCES customers(customer_id),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

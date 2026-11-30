@@ -83,10 +83,34 @@ export default function DevRoleSwitcher({ currentUser, onRoleSwitch, addToast })
   const [switching, setSwitching] = useState(false)
   const navigate = useNavigate()
 
+  const hasOriginalAdmin = Boolean(sessionStorage.getItem('dev_original_admin'))
+  const isAdmin = currentUser?.role === 'ADMIN'
+
+  // Bảo mật: Chỉ Admin hoặc phiên giả lập từ Admin mới được hiển thị thanh công cụ
+  if (!isAdmin && !hasOriginalAdmin) {
+    return null
+  }
+
   const handleSwitch = async (targetRole) => {
     if (switching) return
     setSwitching(true)
     try {
+      // Nếu đang ở tài khoản Admin gốc thì lưu cờ phiên giả lập
+      if (currentUser?.role === 'ADMIN') {
+        sessionStorage.setItem(
+          'dev_original_admin',
+          JSON.stringify({
+            username: currentUser.username,
+            full_name: currentUser.full_name,
+          })
+        )
+      }
+
+      // Nếu chuyển về lại Admin thì dọn cờ giả lập
+      if (targetRole === 'ADMIN') {
+        sessionStorage.removeItem('dev_original_admin')
+      }
+
       const res = await api.devSwitchRole(targetRole)
       localStorage.setItem('erp_auth_token', res.token)
       localStorage.setItem('erp_user', JSON.stringify(res.user))
@@ -118,9 +142,11 @@ export default function DevRoleSwitcher({ currentUser, onRoleSwitch, addToast })
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: 9999,
-        background: 'rgba(15, 23, 42, 0.94)',
-        border: '1px solid rgba(56, 189, 248, 0.35)',
-        boxShadow: '0 12px 35px rgba(0, 0, 0, 0.65), 0 0 25px rgba(56, 189, 248, 0.15)',
+        background: 'rgba(15, 23, 42, 0.96)',
+        border: !isAdmin ? '1.5px solid #f59e0b' : '1px solid rgba(56, 189, 248, 0.35)',
+        boxShadow: !isAdmin
+          ? '0 12px 35px rgba(0, 0, 0, 0.75), 0 0 25px rgba(245, 158, 11, 0.3)'
+          : '0 12px 35px rgba(0, 0, 0, 0.65), 0 0 25px rgba(56, 189, 248, 0.15)',
         borderRadius: 16,
         backdropFilter: 'blur(16px)',
         padding: collapsed ? '8px 16px' : '10px 18px',
@@ -129,13 +155,13 @@ export default function DevRoleSwitcher({ currentUser, onRoleSwitch, addToast })
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div
             style={{
               width: 24,
               height: 24,
               borderRadius: 6,
-              background: 'linear-gradient(135deg, #0ea5e9, #0284c7)',
+              background: !isAdmin ? 'linear-gradient(135deg, #f59e0b, #d97706)' : 'linear-gradient(135deg, #0ea5e9, #0284c7)',
               color: '#fff',
               display: 'flex',
               alignItems: 'center',
@@ -152,14 +178,41 @@ export default function DevRoleSwitcher({ currentUser, onRoleSwitch, addToast })
               fontSize: '0.7rem',
               padding: '2px 8px',
               borderRadius: 12,
-              background: 'rgba(16, 185, 129, 0.2)',
-              color: '#34d399',
+              background: !isAdmin ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.2)',
+              color: !isAdmin ? '#fbbf24' : '#34d399',
               fontWeight: 700,
               fontFamily: 'monospace',
             }}
           >
             {currentUser?.full_name ? `${currentUser.full_name} (${currentRole})` : currentRole}
           </span>
+
+          {!isAdmin && hasOriginalAdmin && (
+            <button
+              type="button"
+              disabled={switching}
+              onClick={() => handleSwitch('ADMIN')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                background: 'linear-gradient(135deg, #10b981, #059669)',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: 20,
+                padding: '4px 10px',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                boxShadow: '0 2px 8px rgba(16, 185, 129, 0.4)',
+                marginLeft: 4,
+              }}
+              title="Quay lại tài khoản Quản trị viên Admin ban đầu"
+            >
+              <RefreshCw size={12} className={switching ? 'spin' : ''} />
+              <span>🔄 Quay lại quyền Admin</span>
+            </button>
+          )}
         </div>
 
         <button

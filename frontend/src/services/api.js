@@ -34,6 +34,21 @@ export const api = {
     }),
   getMe: (token) => request(`/api/auth/me?token=${token}`),
   getUsers: () => request('/api/auth/users'),
+  createUser: (data) =>
+    request('/api/users', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateUser: (id, data) =>
+    request(`/api/users/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  updateUserStatus: (id, status) =>
+    request(`/api/users/${id}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    }),
 
   // 1. Dashboard & AI 1-Year Profit Forecast
   getDashboardStats: () => request('/api/dashboard/stats'),
@@ -90,7 +105,8 @@ export const api = {
     }),
 
   // 3. Sales & Inventory Module
-  getCustomers: () => request('/api/customers'),
+  getCustomers: (staffUserId = null) =>
+    request('/api/customers' + (staffUserId ? `?staff_user_id=${staffUserId}` : '')),
   getFinishedGoods: () => request('/api/inventory/finished-goods'),
   getSalesOrders: () => request('/api/sales-orders'),
   createSalesOrder: (data) =>
@@ -104,11 +120,14 @@ export const api = {
     }),
 
   // 4. AI Copilot Integration & Gemini RAG Config (Version 1.8.0)
-  askAIChat: (question) =>
-    request('/api/ai/chat', {
+  askAIChat: (question, role = null) => {
+    const payload = { question }
+    if (role) payload.role = role
+    return request('/api/ai/chat', {
       method: 'POST',
-      body: JSON.stringify({ question }),
-    }),
+      body: JSON.stringify(payload),
+    })
+  },
   getAIConfig: () => request('/api/system/ai-config'),
   updateAIConfig: (apiKey, model = 'gemini-1.5-flash') =>
     request('/api/system/ai-config', {
@@ -341,10 +360,38 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ is_selling: isSelling }),
     }),
+  // PP_02: Khởi tạo đại lý / khách hàng mới kèm tùy chọn tự động cấp tài khoản B2B
+  createCustomer: (data) =>
+    request('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   // PP_03: Chỉnh sửa thông tin hồ sơ và hạn mức công nợ khách hàng
   updateCustomer: (customerId, data) =>
     request(`/api/customers/${customerId}`, {
       method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  provisionDealerAccount: (customerId, data) =>
+    request(`/api/customers/${customerId}/provision-account`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  resetDealerPassword: (customerId) =>
+    request(`/api/customers/${customerId}/reset-password`, {
+      method: 'POST',
+    }),
+  transferCustomerManager: (customerId, data) =>
+    request(`/api/customers/${customerId}/transfer-manager`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getMarketingStaff: () => request('/api/distribution/marketing-staff'),
+  getStaffAssignments: (staffUserId = null) =>
+    request('/api/distribution/staff-assignments' + (staffUserId ? `?staff_user_id=${staffUserId}` : '')),
+  updateStaffAssignments: (data) =>
+    request('/api/distribution/staff-assignments', {
+      method: 'POST',
       body: JSON.stringify(data),
     }),
   // Quản lý kho: Danh mục kho
@@ -383,5 +430,12 @@ export const api = {
   // QDSX_09: Tổng kết sản lượng sản xuất theo tháng
   getProductionMonthlySummary: () =>
     request('/api/production/monthly-summary'),
+  // Chẩn đoán & Tự động Reconnect CSDL
+  reconnectDB: () =>
+    request('/api/system/reconnect-db', {
+      method: 'POST',
+    }),
+  getDBDiagnostics: () =>
+    request('/api/system/db-diagnostics'),
 }
 

@@ -21,6 +21,7 @@ import {
   Building,
 } from 'lucide-react'
 import { api } from '../services/api'
+import { getHomeRouteForRole } from '../App'
 
 export default function Login({ onLoginSuccess, addToast }) {
   const [username, setUsername] = useState('')
@@ -30,19 +31,6 @@ export default function Login({ onLoginSuccess, addToast }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const navigate = useNavigate()
-
-  const getDefaultRouteByRole = (role) => {
-    switch (role) {
-      case 'PRODUCTION_STAFF':
-        return '/production'
-      case 'WAREHOUSE_MANAGER':
-      case 'PROCUREMENT':
-        return '/inventory'
-      case 'ADMIN':
-      default:
-        return '/'
-    }
-  }
 
   const handleLogin = async (e) => {
     e && e.preventDefault()
@@ -57,9 +45,12 @@ export default function Login({ onLoginSuccess, addToast }) {
       const res = await api.login(username.trim(), password.trim())
       localStorage.setItem('erp_auth_token', res.token)
       localStorage.setItem('erp_user', JSON.stringify(res.user))
+      if (res.user?.role !== 'ADMIN') {
+        sessionStorage.removeItem('dev_original_admin')
+      }
       onLoginSuccess && onLoginSuccess(res.user, res.token)
       addToast && addToast(res.message, 'success')
-      navigate(getDefaultRouteByRole(res.user.role))
+      navigate(getHomeRouteForRole(res.user.role))
     } catch (err) {
       console.error(err)
       setError(err.message || 'Tài khoản hoặc mật khẩu không chính xác')
@@ -78,9 +69,12 @@ export default function Login({ onLoginSuccess, addToast }) {
       .then((res) => {
         localStorage.setItem('erp_auth_token', res.token)
         localStorage.setItem('erp_user', JSON.stringify(res.user))
+        if (res.user?.role !== 'ADMIN') {
+          sessionStorage.removeItem('dev_original_admin')
+        }
         onLoginSuccess && onLoginSuccess(res.user, res.token)
         addToast && addToast(res.message, 'success')
-        navigate(getDefaultRouteByRole(res.user.role))
+        navigate(getHomeRouteForRole(res.user.role))
       })
       .catch((err) => {
         setError(err.message)

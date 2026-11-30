@@ -16,6 +16,7 @@ import {
   Sparkles,
   Key,
   Check,
+  RefreshCw,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from '../services/api'
@@ -23,6 +24,7 @@ import AutomationAndTaxCenterModal from './AutomationAndTaxCenterModal'
 
 export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ thống', currentUser, onLogout }) {
   const isPostgres = dbEngine === 'POSTGRESQL'
+  const [reconnecting, setReconnecting] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [modalTab, setModalTab] = useState('TAX_EXCEL')
   const [notiOpen, setNotiOpen] = useState(false)
@@ -110,6 +112,26 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
   }
 
   const roleInfo = currentUser ? getRoleBadge(currentUser.role) : null
+
+  const handleReconnectDB = async () => {
+    if (isPostgres || reconnecting) return
+    setReconnecting(true)
+    try {
+      if (api.reconnectDB) {
+        const res = await api.reconnectDB()
+        if (res.success && res.active_mode === 'POSTGRESQL') {
+          window.location.reload()
+          return
+        } else {
+          alert(res.message || 'Không thể kết nối PostgreSQL. Hãy đảm bảo Docker Desktop đã bật.')
+        }
+      }
+    } catch (err) {
+      alert(`Lỗi kết nối lại CSDL: ${err.message}`)
+    } finally {
+      setReconnecting(false)
+    }
+  }
 
   return (
     <header className="topbar">
@@ -264,10 +286,15 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
           )}
         </button>
 
-        <div className={`db-badge ${isPostgres ? 'postgres' : 'sqlite'}`}>
+        <div
+          className={`db-badge ${isPostgres ? 'postgres' : 'sqlite'}`}
+          onClick={handleReconnectDB}
+          style={{ cursor: isPostgres ? 'default' : 'pointer' }}
+          title={isPostgres ? 'Đang kết nối PostgreSQL Container' : 'Đang chạy SQLite Fallback. Bấm để kết nối lại PostgreSQL sau khi bật Docker'}
+        >
           <span className="status-dot"></span>
-          <Database size={14} />
-          <span>DB: {isPostgres ? 'PostgreSQL' : 'SQLite'}</span>
+          {reconnecting ? <RefreshCw size={14} className="animate-spin" /> : <Database size={14} />}
+          <span>DB: {isPostgres ? 'PostgreSQL' : (reconnecting ? 'Đang kết nối...' : 'SQLite (Bấm kết nối lại)')}</span>
         </div>
 
         {currentUser ? (

@@ -25,6 +25,13 @@ export default function Sidebar({ currentUser }) {
       icon: ShoppingCart,
       roles: ['ADMIN', 'GIAM_DOC', 'WAREHOUSE_MANAGER', 'QUAN_LY_KHO', 'QUAN_LY_PHAN_PHOI', 'DAI_LY'],
     },
+    {
+      to: '/dealer-portal',
+      label: 'Cổng Đại Lý B2B',
+      icon: Store,
+      roles: ['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI', 'DAI_LY'],
+      badge: 'B2B',
+    },
     { to: '/inventory', label: 'Kho hàng & Thu mua', icon: Warehouse, roles: ['ADMIN', 'GIAM_DOC', 'WAREHOUSE_MANAGER', 'QUAN_LY_KHO', 'PROCUREMENT'] },
     { to: '/customers', label: 'Khách hàng', icon: Users, roles: ['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI'] },
     { to: '/campaigns', label: 'Chiến Dịch & CMS', icon: Megaphone, roles: ['ADMIN', 'GIAM_DOC'], badge: 'CMS' },
@@ -82,7 +89,7 @@ export default function Sidebar({ currentUser }) {
       </nav>
 
       <div className="sidebar-footer">
-        <div>Hệ thống Quản trị & AI v1.4.0</div>
+        <div>Hệ thống Quản trị & AI v2.1.0</div>
         <div style={{ color: '#10b981', marginTop: 4 }}>● Bảo mật RBAC Đa Cấp</div>
       </div>
     </aside>

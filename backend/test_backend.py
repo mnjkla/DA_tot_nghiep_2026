@@ -265,7 +265,9 @@ class TestVersion140RBACAndGeoPersonalizationAndAI(unittest.TestCase):
         self.assertEqual(target_req["status"], "PENDING_APPROVAL")
         self.assertEqual(target_req["po_status"], "PENDING")
 
-        # Bước 2: Trưởng kho phê duyệt xuất kho
+        # Bước 2: Đảm bảo kho đủ NVL và Trưởng kho phê duyệt xuất kho
+        with DBContext() as db:
+            db.execute("UPDATE materials SET current_stock = 100000 WHERE current_stock < 1000;")
         approve_res = approve_material_requisition(target_req["req_id"])
         self.assertTrue(approve_res["success"])
 
@@ -707,6 +709,332 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
             self.assertTrue(res["success"])
             self.assertEqual(res["user"]["role"], r)
             self.assertTrue(res["token"].startswith("token_"))
+
+    def test_database_engine_diagnostics(self):
+        """Kiểm tra chức năng chẩn đoán động cơ CSDL và nguyên nhân fallback"""
+        from main import get_database_diagnostics, api_db_diagnostics
+        diag = get_database_diagnostics()
+        self.assertIn("active_mode", diag)
+        self.assertIn(diag["active_mode"], ["SQLITE", "POSTGRESQL"])
+        self.assertIn("postgres_target", diag)
+        self.assertIn("sqlite_path", diag)
+
+        api_res = api_db_diagnostics()
+        self.assertEqual(api_res["active_mode"], diag["active_mode"])
+
+    def test_ai_copilot_rbac_guardrails(self):
+        """Kiểm tra ma trận phân quyền truy vấn AI Copilot theo Role (RBAC Guardrail)"""
+        from main import ai_chatbot, ChatQuery
+
+        # 1. Giám Đốc: Được phép hỏi doanh thu
+        res_gd = ai_chatbot(ChatQuery(question="Doanh thu công ty tháng này thế nào?", role="GIAM_DOC"))
+        self.assertFalse(res_gd.get("denied", False))
+        self.assertEqual(res_gd["user_role"], "GIAM_DOC")
+
+        # 2. Thủ Kho: Bị CHẶN khi hỏi doanh thu & lợi nhuận
+        res_kho_rev = ai_chatbot(ChatQuery(question="Doanh thu và lợi nhuận bán hàng tháng này bao nhiêu?", role="QUAN_LY_KHO"))
+        self.assertTrue(res_kho_rev.get("denied", False))
+        self.assertIn("RBAC Security Guardrail", res_kho_rev["model_used"])
+        self.assertIn("không có thẩm quyền", res_kho_rev["answer"])
+
+        # 3. Thủ Kho: Được phép hỏi tồn kho thành phẩm & NVL
+        res_kho_fg = ai_chatbot(ChatQuery(question="Trong kho có gì còn tồn?", role="QUAN_LY_KHO"))
+        self.assertFalse(res_kho_fg.get("denied", False))
+
+        # 4. Đại Lý: Bị CHẶN khi hỏi định mức BOM và doanh thu nội bộ
+        res_dl_bom = ai_chatbot(ChatQuery(question="Công thức định mức BOM sản xuất yến sào là gì?", role="DAI_LY"))
+        self.assertTrue(res_dl_bom.get("denied", False))
+        self.assertIn("không có thẩm quyền", res_dl_bom["answer"])
+
+        # 5. Quản Đốc Sản Xuất: Được phép hỏi định mức BOM
+        res_sx_bom = ai_chatbot(ChatQuery(question="Định mức sản xuất yến chưng đường phèn?", role="QUAN_DOC_SAN_XUAT"))
+        self.assertFalse(res_sx_bom.get("denied", False))
+
+        # 6. Đại Lý: Được phép hỏi công dụng sản phẩm và giá sỉ
+        res_dl_prod = ai_chatbot(ChatQuery(question="Công dụng của yến lọ chưng đường phèn?", role="DAI_LY"))
+        self.assertFalse(res_dl_prod.get("denied", False))
+
+    def test_user_account_lock_and_login_blocking(self):
+        """Kiểm tra chức năng khóa tài khoản: Khi status = LOCKED thì chặn đăng nhập 403 Forbidden"""
+        from main import (
+            create_user, UserCreateRequest,
+            update_user_status, UserStatusUpdateRequest,
+            auth_login, LoginRequest
+        )
+        import time
+
+        test_uname = f"test_lock_{int(time.time())}"
+        # 1. Admin tạo user mới
+        created = create_user(
+            UserCreateRequest(
+                username=test_uname,
+                password="password123",
+                full_name="Nguyễn Văn Khóa Test",
+                role="QUAN_LY_KHO",
+                email="locktest@yencafe.vn"
+            ),
+            authorization="token_admin_1_admin"
+        )
+        self.assertTrue(created["success"])
+        uid = created["data"]["user_id"]
+
+        # 2. Đăng nhập thành công khi ACTIVE
+        login_res = auth_login(LoginRequest(username=test_uname, password="password123"))
+        self.assertTrue(login_res["success"])
+        self.assertEqual(login_res["user"]["status"], "ACTIVE")
+
+        # 3. Khóa tài khoản -> status = LOCKED
+        lock_res = update_user_status(uid, UserStatusUpdateRequest(status="LOCKED"), authorization="token_admin_1_admin")
+        self.assertTrue(lock_res["success"])
+        self.assertEqual(lock_res["status"], "LOCKED")
+
+        # 4. Đăng nhập thất bại: Ném lỗi 403 Forbidden
+        with self.assertRaises(HTTPException) as ctx:
+            auth_login(LoginRequest(username=test_uname, password="password123"))
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertIn("đã bị khóa", ctx.exception.detail)
+
+        # 5. Mở khóa lại -> Đăng nhập bình thường
+        unlock_res = update_user_status(uid, UserStatusUpdateRequest(status="ACTIVE"), authorization="token_admin_1_admin")
+        self.assertTrue(unlock_res["success"])
+        re_login = auth_login(LoginRequest(username=test_uname, password="password123"))
+        self.assertTrue(re_login["success"])
+
+        # 6. Khóa tài khoản admin gốc phải bị chặn lỗi 400
+        with self.assertRaises(HTTPException) as ctx_admin:
+            update_user_status(1, UserStatusUpdateRequest(status="LOCKED"), authorization="token_admin_1_admin")
+        self.assertEqual(ctx_admin.exception.status_code, 400)
+        self.assertIn("Không thể khóa", ctx_admin.exception.detail)
+
+    def test_dealer_account_provisioning(self):
+        """Kiểm tra cấp tài khoản B2B cho đại lý: Liên kết customer_id và role = DAI_LY"""
+        from main import provision_dealer_account, DealerProvisionRequest
+        import time
+
+        with DBContext() as db:
+            # Lấy 1 khách hàng đại lý chưa có tài khoản hoặc tạo mới
+            custs = db.query("SELECT customer_id, customer_name FROM customers WHERE customer_type = 'AGENT' AND customer_id NOT IN (SELECT customer_id FROM users WHERE customer_id IS NOT NULL) LIMIT 1;")
+            if not custs:
+                code_rnd = f"KH_PROV_{int(time.time() * 1000) % 1000000}"
+                db.execute("INSERT INTO customers (customer_code, customer_name, customer_type, credit_limit, current_debt) VALUES (%s, 'Đại Lý Cấp Test', 'AGENT', 50000000, 0);", (code_rnd,))
+                custs = db.query("SELECT customer_id, customer_name FROM customers WHERE customer_code = %s;", (code_rnd,))
+            target_cid = custs[0]["customer_id"]
+
+        uname = f"dl_prov_{int(time.time()) % 10000}"
+        res = provision_dealer_account(
+            target_cid,
+            DealerProvisionRequest(username=uname, password="daily123", full_name="Đại Diện Test"),
+            authorization="token_admin_1_admin"
+        )
+        self.assertTrue(res["success"])
+        self.assertEqual(res["data"]["role"], "DAI_LY")
+        self.assertEqual(res["data"]["customer_id"], target_cid)
+
+        # Cấp trùng cho cùng customer_id phải báo lỗi 400
+        with self.assertRaises(HTTPException) as ctx_dup:
+            provision_dealer_account(
+                target_cid,
+                DealerProvisionRequest(username=f"{uname}_dup", password="daily123"),
+                authorization="token_admin_1_admin"
+            )
+        self.assertEqual(ctx_dup.exception.status_code, 400)
+
+    def test_dev_role_switch_security(self):
+        """Kiểm tra bảo mật 1-Click Role Switcher: Chỉ Admin/Dev được đổi vai trò"""
+        from main import dev_switch_role, DevSwitchRoleRequest
+
+        # 1. Admin được phép đổi sang bất kỳ vai trò nào
+        res_admin = dev_switch_role(DevSwitchRoleRequest(target_role="QUAN_LY_KHO"), authorization="token_admin_1_admin")
+        self.assertTrue(res_admin["success"])
+
+        # 2. Người dùng thông thường (không phải ADMIN) đổi sang role khác bị chặn 403
+        with self.assertRaises(HTTPException) as ctx_denied:
+            dev_switch_role(DevSwitchRoleRequest(target_role="GIAM_DOC"), authorization="token_quan_ly_kho_5_kho")
+        self.assertEqual(ctx_denied.exception.status_code, 403)
+        self.assertIn("Chỉ Quản trị viên", ctx_denied.exception.detail)
+
+        # 3. Khi đang giả lập (token kho), được phép quay lại ADMIN
+        res_back = dev_switch_role(DevSwitchRoleRequest(target_role="ADMIN"), authorization="token_quan_ly_kho_5_kho")
+        self.assertTrue(res_back["success"])
+        self.assertEqual(res_back["user"]["role"], "ADMIN")
+
+    def test_create_customer_with_auto_provisioning(self):
+        """Kiểm tra khởi tạo đại lý mới qua POST /api/customers kèm tự động cấp tài khoản B2B"""
+        from main import create_customer, CustomerCreate, auth_login, LoginRequest
+        import time
+
+        unique_suffix = int(time.time() * 1000) % 1000000
+        code = f"DL_TEST_{unique_suffix}"
+        req = CustomerCreate(
+            customer_code=code,
+            customer_name=f"Đại Lý Test TDD {unique_suffix}",
+            customer_type="AGENT",
+            phone=f"0988{unique_suffix % 1000000:06d}",
+            email=f"daily_{unique_suffix}@yencafe.vn",
+            address="123 Đường TDD, Quận 1, TP.HCM",
+            credit_limit=150000000,
+            auto_provision=True
+        )
+
+        res = create_customer(req, authorization="token_admin_1_admin")
+        self.assertTrue(res["success"])
+        self.assertIsNotNone(res["data"]["customer_id"])
+        self.assertIsNotNone(res["account_provisioned"])
+        expected_uname = f"dl_{code.lower()}"
+        self.assertEqual(res["account_provisioned"]["username"], expected_uname)
+
+        # Kiểm tra tài khoản B2B vừa sinh tự động có thể đăng nhập được
+        login_res = auth_login(LoginRequest(username=expected_uname, password="daily123"))
+        self.assertTrue(login_res["success"])
+        self.assertEqual(login_res["user"]["role"], "DAI_LY")
+        self.assertEqual(login_res["user"]["customer_id"], res["data"]["customer_id"])
+
+        # Kiểm tra validation: Tên khách hàng rỗng phải ném HTTPException 400
+        with self.assertRaises(HTTPException) as ctx:
+            create_customer(CustomerCreate(customer_name="   "), authorization="token_admin_1_admin")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_reset_dealer_password_and_pp_access(self):
+        """Kiểm tra đặt lại mật khẩu đại lý về mặc định 'daily123' cho Quản lý phân phối và Admin"""
+        from main import reset_dealer_password, auth_login, LoginRequest, update_user, UserUpdateRequest
+
+        # Lấy customer_id đại lý có sẵn (hoặc KH001 / customer_id = 1)
+        with DBContext() as db:
+            rows = db.query("SELECT c.customer_id, u.user_id, u.username FROM customers c JOIN users u ON u.customer_id = c.customer_id LIMIT 1;")
+            self.assertTrue(len(rows) > 0, "Phải có ít nhất 1 đại lý có tài khoản")
+            target_cid = rows[0]["customer_id"]
+            target_uid = rows[0]["user_id"]
+            target_uname = rows[0]["username"]
+
+        # Đổi mật khẩu đại lý sang mật khẩu khác trước
+        update_user(target_uid, UserUpdateRequest(password="new_secret_pwd_999"), authorization="token_admin_1_admin")
+        # Kiểm tra đăng nhập với mật khẩu mới thành công
+        login_new = auth_login(LoginRequest(username=target_uname, password="new_secret_pwd_999"))
+        self.assertTrue(login_new["success"])
+
+        # Quản lý phân phối thực hiện Reset mật khẩu đại lý về 'daily123'
+        reset_res = reset_dealer_password(target_cid, authorization="token_quan_ly_phan_phoi_7_phanphoi")
+        self.assertTrue(reset_res["success"])
+        self.assertEqual(reset_res["default_password"], "daily123")
+
+        # Đăng nhập lại với mật khẩu mặc định daily123 thành công
+        login_reset = auth_login(LoginRequest(username=target_uname, password="daily123"))
+        self.assertTrue(login_reset["success"])
+
+        # Tài khoản không có thẩm quyền (nhân viên kho) gọi reset bị chặn 403
+        with self.assertRaises(HTTPException) as ctx_denied:
+            reset_dealer_password(target_cid, authorization="token_quan_ly_kho_5_kho")
+        self.assertEqual(ctx_denied.exception.status_code, 403)
+
+    def test_transfer_customer_manager_and_ownership_isolation(self):
+        """Kiểm tra chức năng bàn giao đại lý và phân quyền dữ liệu (Data Isolation / Ownership)"""
+        import time
+        from main import (
+            create_customer,
+            CustomerCreate,
+            get_customers,
+            transfer_customer_manager,
+            CustomerTransferRequest,
+        )
+
+        ts = int(time.time() * 1000) % 1000000
+        cname = f"Đại Lý Test Bàn Giao {ts}"
+        ccode = f"DL_BG_{ts}"
+
+        # 1. Nhân viên phanphoi (user_id = 7) khởi tạo đại lý
+        res_create = create_customer(
+            CustomerCreate(
+                customer_code=ccode,
+                customer_name=cname,
+                customer_type="AGENT",
+                phone="0911223344",
+                region="SOUTH",
+                auto_provision=False,
+            ),
+            authorization="token_quan_ly_phan_phoi_7_phanphoi",
+        )
+        self.assertTrue(res_create["success"])
+        cid = res_create["data"]["customer_id"]
+
+        # 2. phanphoi gọi get_customers -> Phải thấy đại lý này vì trực tiếp phụ trách
+        custs_pp = get_customers(authorization="token_quan_ly_phan_phoi_7_phanphoi")["data"]
+        my_ids_pp = [c["customer_id"] for c in custs_pp]
+        self.assertIn(cid, my_ids_pp, "phanphoi phải nhìn thấy đại lý do mình phụ trách")
+
+        # tiepthi1 (user_id = 8) gọi get_customers -> KHÔNG được thấy đại lý này
+        custs_tt = get_customers(authorization="token_quan_ly_phan_phoi_8_tiepthi1")["data"]
+        my_ids_tt = [c["customer_id"] for c in custs_tt]
+        self.assertNotIn(cid, my_ids_tt, "tiepthi1 không được nhìn thấy đại lý của phanphoi")
+
+        # 3. phanphoi chuyển giao đại lý cho tiepthi1 (user_id = 8) kèm cập nhật khu vực
+        transfer_res = transfer_customer_manager(
+            cid,
+            CustomerTransferRequest(
+                new_staff_user_id=8,
+                update_region=True,
+                notes="Bàn giao đại lý cho địa bàn Miền Bắc",
+            ),
+            authorization="token_quan_ly_phan_phoi_7_phanphoi",
+        )
+        self.assertTrue(transfer_res["success"])
+        self.assertEqual(transfer_res["new_region"], "NORTH")
+
+        # 4. Sau khi bàn giao:
+        # phanphoi gọi lại -> KHÔNG còn thấy đại lý này nữa
+        custs_pp_after = get_customers(authorization="token_quan_ly_phan_phoi_7_phanphoi")["data"]
+        my_ids_pp_after = [c["customer_id"] for c in custs_pp_after]
+        self.assertNotIn(cid, my_ids_pp_after, "Sau khi bàn giao, phanphoi không còn quản lý đại lý này")
+
+        # tiepthi1 gọi lại -> ĐÃ thấy đại lý này
+        custs_tt_after = get_customers(authorization="token_quan_ly_phan_phoi_8_tiepthi1")["data"]
+        my_ids_tt_after = [c["customer_id"] for c in custs_tt_after]
+        self.assertIn(cid, my_ids_tt_after, "tiepthi1 đã tiếp nhận và quản lý đại lý này")
+
+        # 5. Phân quyền: Nhân viên kho không có quyền chuyển giao đại lý này -> Bị chặn 403
+        with self.assertRaises(HTTPException) as ctx:
+            transfer_customer_manager(
+                cid,
+                CustomerTransferRequest(new_staff_user_id=7),
+                authorization="token_quan_ly_kho_5_kho",
+            )
+        self.assertEqual(ctx.exception.status_code, 403)
+
+    def test_role_based_notification_isolation(self):
+        """Kiểm tra phân quyền thông báo & cảnh báo đa tầng: Đại lý không bao giờ nhận cảnh báo nhập hàng nội bộ"""
+        from main import (
+            get_system_notifications,
+            settle_customer_debt,
+            CustomerDebtSettleRequest,
+            DBContext
+        )
+
+        # 1. Thêm 1 thông báo kho nội bộ (nhập NVL)
+        with DBContext() as db:
+            db.execute("""
+                INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+                VALUES ('[Kho] Cảnh báo nhập hàng NVL khẩn cấp', 'Tổ yến thô sắp hết', 'CRITICAL', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_KHO,PROCUREMENT');
+            """)
+
+        # 2. Đại lý (token_dai_ly_9_daily1) lấy thông báo:
+        # Tuyệt đối KHÔNG được thấy thông báo nhập hàng NVL
+        notis_daily = get_system_notifications(authorization="token_dai_ly_9_daily1")["data"]
+        for n in notis_daily:
+            self.assertNotIn("nhập hàng NVL", n["title"], "Đại lý không được nhận cảnh báo nhập hàng nội bộ!")
+            self.assertIn("DAI_LY", n.get("target_roles") or "", "Thông báo đại lý nhận được phải có role DAI_LY")
+
+        # 3. Quản lý kho (token_quan_ly_kho_5_kho) lấy thông báo:
+        # PHẢI thấy cảnh báo nhập hàng NVL
+        notis_kho = get_system_notifications(authorization="token_quan_ly_kho_5_kho")["data"]
+        titles_kho = [n["title"] for n in notis_kho]
+        self.assertIn("[Kho] Cảnh báo nhập hàng NVL khẩn cấp", titles_kho, "Thủ kho phải nhận được cảnh báo nhập hàng NVL")
+
+        # 4. Khi thu công nợ khách hàng B2B (ID=1)
+        settle_customer_debt(1, CustomerDebtSettleRequest(amount=50000.0, notes="Thanh toán đợt 1"))
+        
+        # Đại lý (ID=1) gọi lại: PHẢI nhận được thông báo xác nhận thanh toán công nợ của riêng mình
+        notis_daily_after = get_system_notifications(authorization="token_dai_ly_9_daily1")["data"]
+        debt_notis = [n for n in notis_daily_after if "Xác nhận thanh toán công nợ" in n["title"]]
+        self.assertGreaterEqual(len(debt_notis), 1, "Đại lý phải nhận được thông báo thanh toán công nợ của chính mình")
 
 
 if __name__ == "__main__":

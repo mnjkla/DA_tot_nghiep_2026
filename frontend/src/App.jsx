@@ -14,6 +14,7 @@ import Inventory from './pages/Inventory'
 import Customers from './pages/Customers'
 import Storefront from './pages/Storefront'
 import Campaigns from './pages/Campaigns'
+import DealerPortal from './pages/DealerPortal'
 import Login from './pages/Login'
 import DevRoleSwitcher from './components/DevRoleSwitcher'
 
@@ -22,6 +23,8 @@ import './index.css'
 
 export function getHomeRouteForRole(role) {
   switch (role) {
+    case 'DAI_LY':
+      return '/dealer-portal'
     case 'PRODUCTION_STAFF':
     case 'QUAN_DOC_SAN_XUAT':
       return '/production'
@@ -30,7 +33,6 @@ export function getHomeRouteForRole(role) {
     case 'PROCUREMENT':
       return '/inventory'
     case 'QUAN_LY_PHAN_PHOI':
-    case 'DAI_LY':
       return '/sales'
     case 'GIAM_DOC':
     case 'ADMIN':
@@ -141,7 +143,7 @@ function LayoutShell({ children, dbEngine, toasts, onDismissToast, currentUser, 
         <main className="content-body">{children}</main>
       </div>
 
-      {!isStoreRoute && <AICopilotDrawer />}
+      {!isStoreRoute && <AICopilotDrawer currentUser={currentUser} />}
       <Toast toasts={toasts} onDismiss={onDismissToast} />
     </div>
   )
@@ -173,11 +175,15 @@ export default function App() {
 
   const handleLoginSuccess = (user) => {
     setCurrentUser(user)
+    if (user?.role !== 'ADMIN') {
+      sessionStorage.removeItem('dev_original_admin')
+    }
   }
 
   const handleLogout = () => {
     localStorage.removeItem('erp_auth_token')
     localStorage.removeItem('erp_user')
+    sessionStorage.clear()
     setCurrentUser(null)
     addToast('Đã đăng xuất khỏi hệ thống Quản trị ERP', 'info')
   }
@@ -276,7 +282,7 @@ export default function App() {
             path="/customers"
             element={
               <RoleGuard currentUser={currentUser} allowedRoles={['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI']}>
-                <Customers addToast={addToast} />
+                <Customers addToast={addToast} currentUser={currentUser} />
               </RoleGuard>
             }
           />
@@ -285,6 +291,17 @@ export default function App() {
             element={
               <RoleGuard currentUser={currentUser} allowedRoles={['ADMIN', 'GIAM_DOC']}>
                 <Campaigns addToast={addToast} />
+              </RoleGuard>
+            }
+          />
+          <Route
+            path="/dealer-portal"
+            element={
+              <RoleGuard
+                currentUser={currentUser}
+                allowedRoles={['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI', 'DAI_LY']}
+              >
+                <DealerPortal currentUser={currentUser} addToast={addToast} onLogout={handleLogout} />
               </RoleGuard>
             }
           />

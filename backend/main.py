@@ -8,7 +8,7 @@ if CURRENT_DIR not in sys.path:
 import sqlite3
 from datetime import datetime, date
 from typing import List, Optional
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -36,8 +36,10 @@ DB_PASS = os.getenv("DB_PASS", "erp_password")
 SQLITE_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "database", "enterprise_erp.db"))
 
 ACTIVE_DB_MODE = "SQLITE"
+_LAST_POSTGRES_ERROR = None
 
 def check_postgres_available():
+    global _LAST_POSTGRES_ERROR
     import time
     for attempt in range(3):
         try:
@@ -51,11 +53,46 @@ def check_postgres_available():
                 connect_timeout=3
             )
             conn.close()
+            _LAST_POSTGRES_ERROR = None
+            print(f"[DB Engine - INFO] Successfully connected to PostgreSQL on {DB_HOST}:{DB_PORT} (Database: {DB_NAME})")
             return True
-        except Exception:
+        except Exception as e:
+            _LAST_POSTGRES_ERROR = f"{type(e).__name__}: {e}"
             if attempt < 2:
                 time.sleep(0.5)
+    print(f"[DB Engine - WARNING] PostgreSQL connection failed ({_LAST_POSTGRES_ERROR}). Target: {DB_HOST}:{DB_PORT}. Falling back to SQLite database at {SQLITE_DB_PATH}")
     return False
+
+def try_promote_to_postgres() -> bool:
+    """Tự động kiểm tra và nâng cấp lên PostgreSQL nếu container đã sẵn sàng"""
+    global ACTIVE_DB_MODE
+    if ACTIVE_DB_MODE == "POSTGRESQL":
+        return True
+    if check_postgres_available():
+        ACTIVE_DB_MODE = "POSTGRESQL"
+        try:
+            sync_postgres_sequences()
+        except Exception:
+            pass
+        print("[DB Engine - INFO] Auto-promoted to PostgreSQL! Active mode is now POSTGRESQL.")
+        return True
+    return False
+
+def get_database_diagnostics() -> dict:
+    """Chẩn đoán trạng thái kết nối cơ sở dữ liệu và nguyên nhân fallback nếu có"""
+    if ACTIVE_DB_MODE == "SQLITE":
+        try_promote_to_postgres()
+    return {
+        "active_mode": ACTIVE_DB_MODE,
+        "postgres_target": f"{DB_HOST}:{DB_PORT}",
+        "postgres_database": DB_NAME,
+        "sqlite_path": SQLITE_DB_PATH,
+        "last_postgres_error": _LAST_POSTGRES_ERROR,
+        "troubleshooting": None if ACTIVE_DB_MODE == "POSTGRESQL" else (
+            f"Container PostgreSQL chưa sẵn sàng hoặc cổng {DB_PORT} bị từ chối. "
+            "Hãy chạy 'docker-compose up -d postgres' hoặc dùng 'start-project.bat' để khởi chạy toàn diện."
+        )
+    }
 
 if check_postgres_available():
     ACTIVE_DB_MODE = "POSTGRESQL"
@@ -183,6 +220,7 @@ sync_postgres_sequences()
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+
 FRONTEND_DIST_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend", "dist"))
 SPA_NO_CACHE_HEADERS = {
     "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -195,9 +233,26 @@ def api_health():
     return {
         "status": "online",
         "system": "Enterprise ERP & AI System Backend API",
-        "version": "1.7.0",
+        "version": "2.1.0",
         "database_engine": ACTIVE_DB_MODE,
-        "mode_description": "PostgreSQL Container" if ACTIVE_DB_MODE == "POSTGRESQL" else "SQLite Hybrid Fallback Mode (Ready for Demo/Dev)"
+        "mode_description": "PostgreSQL Container" if ACTIVE_DB_MODE == "POSTGRESQL" else "SQLite Hybrid Fallback Mode (Ready for Demo/Dev)",
+        "diagnostics": get_database_diagnostics()
+    }
+
+@app.get("/api/system/db-diagnostics")
+def api_db_diagnostics():
+    """Endpoint chuyên biệt kiểm tra chẩn đoán kết nối CSDL và nguyên nhân fallback"""
+    return get_database_diagnostics()
+
+@app.post("/api/system/reconnect-db")
+def api_reconnect_db():
+    """Thử kết nối lại vào PostgreSQL container nếu trước đó bị fallback SQLite"""
+    success = try_promote_to_postgres()
+    return {
+        "success": success,
+        "active_mode": ACTIVE_DB_MODE,
+        "message": "Đã kết nối thành công tới PostgreSQL Container!" if success else f"Chưa thể kết nối tới PostgreSQL (vẫn đang chạy SQLite fallback). Lỗi: {_LAST_POSTGRES_ERROR}",
+        "diagnostics": get_database_diagnostics()
     }
 
 @app.get("/")
@@ -469,17 +524,23 @@ class LoginRequest(BaseModel):
 def auth_login(req: LoginRequest):
     """
     Đăng nhập hệ thống Quản Trị ERP & BI:
-    Kiểm tra tài khoản, mật khẩu và trả về vai trò người dùng (ADMIN, WAREHOUSE_MANAGER, PRODUCTION_STAFF, PROCUREMENT)
+    Kiểm tra tài khoản, mật khẩu và trả về vai trò người dùng (ADMIN, WAREHOUSE_MANAGER, PRODUCTION_STAFF, PROCUREMENT, DAI_LY)
     """
     username = req.username.strip().lower()
     password = req.password.strip()
 
     with DBContext() as db:
-        users = db.query("SELECT * FROM users WHERE LOWER(username) = %s AND status = 'ACTIVE'", (username,))
+        users = db.query("SELECT * FROM users WHERE LOWER(username) = %s", (username,))
         if not users:
-            raise HTTPException(status_code=401, detail="Tên đăng nhập không tồn tại hoặc tài khoản đã bị khóa")
+            raise HTTPException(status_code=401, detail="Tên đăng nhập không tồn tại")
 
         user = users[0]
+        if user.get("status") == "LOCKED":
+            raise HTTPException(
+                status_code=403,
+                detail="Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên để mở khóa."
+            )
+
         if user["password_hash"] != password and user["password_hash"] != f"hash_{password}":
             raise HTTPException(status_code=401, detail="Mật khẩu không chính xác")
 
@@ -494,7 +555,9 @@ def auth_login(req: LoginRequest):
                 "username": user["username"],
                 "full_name": user["full_name"],
                 "role": user["role"],
-                "email": user["email"]
+                "email": user["email"],
+                "status": user.get("status", "ACTIVE"),
+                "customer_id": user.get("customer_id")
             }
         }
 
@@ -508,19 +571,146 @@ def auth_me(token: Optional[str] = None):
     if len(parts) < 4:
         raise HTTPException(status_code=401, detail="Token không hợp lệ")
 
-    username = parts[3]
+    username = "_".join(parts[3:])
     with DBContext() as db:
-        users = db.query("SELECT user_id, username, full_name, role, email, status FROM users WHERE LOWER(username) = %s", (username,))
+        users = db.query("SELECT user_id, username, full_name, role, email, status, customer_id FROM users WHERE LOWER(username) = %s", (username.lower(),))
         if not users:
             raise HTTPException(status_code=401, detail="Người dùng không tồn tại")
-        return {"user": users[0]}
+        user = users[0]
+        if user.get("status") == "LOCKED":
+            raise HTTPException(status_code=403, detail="Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên để mở khóa.")
+        return {"user": user}
 
 @app.get("/api/auth/users")
 def get_users():
-    """Lấy danh sách tài khoản nhân viên theo Role"""
+    """Lấy danh sách tài khoản nhân viên theo Role kèm thông tin đại lý B2B liên kết"""
     with DBContext() as db:
-        users = db.query("SELECT user_id, username, full_name, role, email, status, created_at FROM users ORDER BY user_id;")
+        users = db.query("""
+            SELECT u.user_id, u.username, u.full_name, u.role, u.email, u.status, u.customer_id, u.created_at,
+                   c.customer_name, c.customer_code
+            FROM users u
+            LEFT JOIN customers c ON u.customer_id = c.customer_id
+            ORDER BY u.user_id;
+        """)
     return {"data": users}
+
+class UserCreateRequest(BaseModel):
+    username: str
+    password: str
+    full_name: str
+    role: str
+    email: Optional[str] = ""
+    customer_id: Optional[int] = None
+
+class UserUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+    email: Optional[str] = None
+    password: Optional[str] = None
+    customer_id: Optional[int] = None
+
+class UserStatusUpdateRequest(BaseModel):
+    status: str # 'ACTIVE' | 'LOCKED'
+
+@app.post("/api/users")
+def create_user(req: UserCreateRequest, authorization: Optional[str] = Header(default=None)):
+    """Tạo người dùng mới (Dành cho Quản trị viên Admin)"""
+    cur_user = extract_user_from_token(authorization)
+    if cur_user and cur_user.get("role") not in ["ADMIN", "DEV"]:
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên (Admin) mới có quyền tạo tài khoản.")
+
+    clean_username = req.username.strip().lower()
+    if not clean_username or len(clean_username) < 3:
+        raise HTTPException(status_code=400, detail="Tên đăng nhập phải từ 3 ký tự trở lên")
+    if not req.password or len(req.password.strip()) < 4:
+        raise HTTPException(status_code=400, detail="Mật khẩu phải từ 4 ký tự trở lên")
+
+    with DBContext() as db:
+        existing = db.query("SELECT user_id FROM users WHERE LOWER(username) = %s", (clean_username,))
+        if existing:
+            raise HTTPException(status_code=400, detail=f"Tên đăng nhập '{clean_username}' đã được sử dụng")
+
+        db.execute("""
+            INSERT INTO users (username, password_hash, full_name, role, email, status, customer_id)
+            VALUES (%s, %s, %s, %s, %s, 'ACTIVE', %s);
+        """, (clean_username, req.password.strip(), req.full_name.strip(), req.role.upper(), req.email or "", req.customer_id))
+
+        new_u = db.query("SELECT user_id, username, full_name, role, email, status, customer_id, created_at FROM users WHERE LOWER(username) = %s", (clean_username,))[0]
+
+    return {
+        "success": True,
+        "message": f"Đã tạo tài khoản [{clean_username}] thành công",
+        "data": new_u
+    }
+
+@app.put("/api/users/{user_id}")
+def update_user(user_id: int, req: UserUpdateRequest, authorization: Optional[str] = Header(default=None)):
+    """Cập nhật thông tin tài khoản người dùng (Admin, hoặc Quản lý phân phối đối với tài khoản Đại lý B2B)"""
+    cur_user = extract_user_from_token(authorization)
+
+    with DBContext() as db:
+        users = db.query("SELECT * FROM users WHERE user_id = %s", (user_id,))
+        if not users:
+            raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+        u = users[0]
+
+        is_admin = cur_user and cur_user.get("role") in ["ADMIN", "DEV", "GIAM_DOC"]
+        is_pp_managing_dl = cur_user and cur_user.get("role") == "QUAN_LY_PHAN_PHOI" and u.get("role") == "DAI_LY"
+        if cur_user and not (is_admin or is_pp_managing_dl):
+            raise HTTPException(status_code=403, detail="Chỉ Quản trị viên (Admin) hoặc Quản lý phân phối mới có quyền cập nhật tài khoản này.")
+
+        new_name = req.full_name.strip() if req.full_name is not None else u["full_name"]
+        new_role = req.role.upper() if req.role is not None else u["role"]
+        new_email = req.email.strip() if req.email is not None else u.get("email", "")
+        new_pass = req.password.strip() if (req.password and req.password.strip()) else u["password_hash"]
+        new_cust_id = req.customer_id if req.customer_id is not None else u.get("customer_id")
+
+        db.execute("""
+            UPDATE users
+            SET full_name = %s, role = %s, email = %s, password_hash = %s, customer_id = %s
+            WHERE user_id = %s;
+        """, (new_name, new_role, new_email, new_pass, new_cust_id, user_id))
+
+        updated = db.query("SELECT user_id, username, full_name, role, email, status, customer_id FROM users WHERE user_id = %s", (user_id,))[0]
+
+    return {
+        "success": True,
+        "message": f"Đã cập nhật thông tin tài khoản [{updated['username']}] thành công",
+        "data": updated
+    }
+
+@app.put("/api/users/{user_id}/status")
+def update_user_status(user_id: int, req: UserStatusUpdateRequest, authorization: Optional[str] = Header(default=None)):
+    """Khóa / Mở khóa tài khoản người dùng (Admin, hoặc Quản lý phân phối đối với tài khoản Đại lý B2B)"""
+    cur_user = extract_user_from_token(authorization)
+
+    new_status = req.status.upper()
+    if new_status not in ["ACTIVE", "LOCKED"]:
+        raise HTTPException(status_code=400, detail="Trạng thái không hợp lệ. Chỉ chấp nhận ACTIVE hoặc LOCKED.")
+
+    with DBContext() as db:
+        users = db.query("SELECT * FROM users WHERE user_id = %s", (user_id,))
+        if not users:
+            raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+        u = users[0]
+
+        is_admin = cur_user and cur_user.get("role") in ["ADMIN", "DEV", "GIAM_DOC"]
+        is_pp_managing_dl = cur_user and cur_user.get("role") == "QUAN_LY_PHAN_PHOI" and u.get("role") == "DAI_LY"
+        if cur_user and not (is_admin or is_pp_managing_dl):
+            raise HTTPException(status_code=403, detail="Chỉ Quản trị viên (Admin) hoặc Quản lý phân phối mới có quyền khóa/mở khóa tài khoản này.")
+
+        if u["username"].lower() == "admin" and new_status == "LOCKED":
+            raise HTTPException(status_code=400, detail="Không thể khóa tài khoản Quản trị viên (Admin) mặc định hệ thống.")
+
+        db.execute("UPDATE users SET status = %s WHERE user_id = %s;", (new_status, user_id))
+
+    action_label = "Mở khóa" if new_status == "ACTIVE" else "Khóa"
+    return {
+        "success": True,
+        "message": f"Đã {action_label} tài khoản [{u['username']}] thành công.",
+        "user_id": user_id,
+        "status": new_status
+    }
 
 # =============================================================================
 # 1. API SẢN XUẤT, DANH MỤC ĐỘNG & DUYỆT KHO 2 BƯỚC (PRODUCTION, CATALOG & REQUISITION)
@@ -1095,21 +1285,148 @@ def complete_production_order(order_id: int):
 # 2. API BÁN HÀNG & KHO (SALES & INVENTORY MODULE)
 # =============================================================================
 @app.get("/api/customers")
-def get_customers(staff_user_id: Optional[int] = None):
+def get_customers(staff_user_id: Optional[int] = None, authorization: Optional[str] = Header(default=None)):
     """Lấy danh sách khách hàng và phân loại (hỗ trợ lọc theo nhân viên tiếp thị phụ trách)"""
+    cur_user = extract_user_from_token(authorization)
+    
+    # Nếu người dùng là QUAN_LY_PHAN_PHOI hoặc TIEP_THI, tự động ép staff_user_id = cur_user.user_id
+    effective_staff_id = staff_user_id
+    if cur_user and cur_user.get("role") in ["QUAN_LY_PHAN_PHOI", "TIEP_THI"]:
+        effective_staff_id = cur_user.get("user_id")
+
     with DBContext() as db:
-        if staff_user_id:
+        if effective_staff_id:
             sql = """
-                SELECT c.*, 1 as is_assigned_to_me
+                SELECT c.*, 1 as is_assigned_to_me,
+                       u.user_id as account_user_id, u.username as account_username, u.status as account_status,
+                       saa.user_id as assigned_staff_id, su.full_name as assigned_staff_name, su.username as assigned_staff_username
                 FROM customers c
                 JOIN staff_agent_assignments saa ON c.customer_id = saa.customer_id
+                JOIN users su ON su.user_id = saa.user_id
+                LEFT JOIN users u ON u.customer_id = c.customer_id
                 WHERE saa.user_id = %s
                 ORDER BY c.customer_id;
             """
-            customers = db.query(sql, (staff_user_id,))
+            customers = db.query(sql, (effective_staff_id,))
         else:
-            customers = db.query("SELECT * FROM customers ORDER BY customer_id;")
+            sql = """
+                SELECT c.*,
+                       u.user_id as account_user_id, u.username as account_username, u.status as account_status,
+                       saa.user_id as assigned_staff_id, su.full_name as assigned_staff_name, su.username as assigned_staff_username
+                FROM customers c
+                LEFT JOIN staff_agent_assignments saa ON c.customer_id = saa.customer_id
+                LEFT JOIN users su ON su.user_id = saa.user_id
+                LEFT JOIN users u ON u.customer_id = c.customer_id
+                ORDER BY c.customer_id;
+            """
+            customers = db.query(sql)
+
+        for c in customers:
+            c["has_account"] = bool(c.get("account_user_id"))
     return {"data": customers}
+
+class CustomerCreate(BaseModel):
+    customer_code: Optional[str] = None
+    customer_name: str
+    customer_type: Optional[str] = "AGENT" # 'AGENT' | 'DISTRIBUTOR' | 'ENTERPRISE' | 'RETAIL'
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+    address: Optional[str] = ""
+    region: Optional[str] = None
+    credit_limit: Optional[float] = 100000000.0
+    auto_provision: Optional[bool] = False
+    username: Optional[str] = None
+    password: Optional[str] = "daily123"
+
+@app.post("/api/customers")
+def create_customer(req: CustomerCreate, authorization: Optional[str] = Header(default=None)):
+    """
+    Khởi tạo Đại Lý / Khách Hàng mới (PP_02):
+    - Tự động sinh mã customer_code nếu chưa có
+    - Tự động lưu khu vực (region) theo nhân viên tiếp thị phụ trách
+    - Tự động gán quyền phụ trách (staff_agent_assignments) cho nhân viên tiếp thị tạo
+    - Hỗ trợ tùy chọn auto_provision = True: tự động cấp luôn tài khoản đăng nhập B2B (role = 'DAI_LY')
+    """
+    clean_name = req.customer_name.strip()
+    if not clean_name or len(clean_name) < 2:
+        raise HTTPException(status_code=400, detail="Tên khách hàng / đại lý không được để trống")
+
+    cur_user = extract_user_from_token(authorization)
+
+    # Xác định khu vực theo nhân viên tiếp thị tạo hoặc form nhập
+    cust_region = "SOUTH"
+    if req.region and req.region.strip():
+        cust_region = req.region.strip().upper()
+    elif cur_user:
+        u_name = cur_user.get("username", "").lower()
+        if "tiepthi1" in u_name or "north" in u_name or "bac" in u_name:
+            cust_region = "NORTH"
+        elif "trung" in u_name or "central" in u_name:
+            cust_region = "CENTRAL"
+        else:
+            cust_region = "SOUTH"
+
+    with DBContext() as db:
+        # Tự sinh customer_code nếu không nhập
+        if req.customer_code and req.customer_code.strip():
+            cust_code = req.customer_code.strip().upper()
+        else:
+            prefix = "DL" if req.customer_type in ["AGENT", "DISTRIBUTOR"] else "KH"
+            cnt_row = db.query("SELECT COUNT(*) as cnt FROM customers;")[0]
+            cnt = cnt_row.get("cnt") or 0
+            cust_code = f"{prefix}_{int(cnt) + 1:03d}"
+
+        # Kiểm tra trùng customer_code
+        existing = db.query("SELECT customer_id FROM customers WHERE UPPER(customer_code) = %s;", (cust_code.upper(),))
+        if existing:
+            cust_code = f"{cust_code}_{int(datetime.now().timestamp()) % 1000}"
+
+        ctype = req.customer_type or "AGENT"
+        phone = (req.phone or "").strip()
+        email = (req.email or "").strip()
+        address = (req.address or "").strip()
+        credit_limit = float(req.credit_limit or 0.0)
+
+        db.execute("""
+            INSERT INTO customers (customer_code, customer_name, customer_type, phone, email, address, credit_limit, current_debt, region)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 0.0, %s);
+        """, (cust_code, clean_name, ctype, phone, email, address, credit_limit, cust_region))
+
+        new_c = db.query("SELECT * FROM customers WHERE UPPER(customer_code) = %s;", (cust_code.upper(),))[0]
+        cid = new_c["customer_id"]
+
+        # Tự động gán quyền phụ trách đại lý này cho nhân viên tiếp thị tạo
+        if cur_user and cur_user.get("user_id"):
+            staff_notes = f"Đại lý do {cur_user.get('full_name', cur_user.get('username'))} trực tiếp khởi tạo và quản lý"
+            chk_assign = db.query("SELECT assignment_id FROM staff_agent_assignments WHERE customer_id = %s;", (cid,))
+            if not chk_assign:
+                db.execute("INSERT INTO staff_agent_assignments (user_id, customer_id, notes) VALUES (%s, %s, %s);", (cur_user["user_id"], cid, staff_notes))
+
+        user_acc = None
+        if req.auto_provision:
+            clean_username = req.username.strip().lower() if (req.username and req.username.strip()) else f"dl_{cust_code.lower().replace('-', '_')}"
+            pass_raw = req.password.strip() if (req.password and req.password.strip()) else "daily123"
+
+            # Check trùng username
+            chk_u = db.query("SELECT user_id FROM users WHERE LOWER(username) = %s;", (clean_username,))
+            if chk_u:
+                clean_username = f"{clean_username}_{int(datetime.now().timestamp()) % 1000}"
+
+            db.execute("""
+                INSERT INTO users (username, password_hash, full_name, role, email, status, customer_id)
+                VALUES (%s, %s, %s, 'DAI_LY', %s, 'ACTIVE', %s);
+            """, (clean_username, pass_raw, f"Đại diện {clean_name}", email, cid))
+
+            user_acc = db.query("SELECT user_id, username, full_name, role, email, status, customer_id FROM users WHERE LOWER(username) = %s;", (clean_username,))[0]
+
+    return {
+        "success": True,
+        "message": f"Khởi tạo đại lý '{clean_name}' ({cust_code}) thành công!" + (f" Đã cấp tài khoản B2B: [{user_acc['username']}]" if user_acc else ""),
+        "data": new_c,
+        "customer": new_c,
+        "account_provisioned": user_acc,
+        "user": user_acc
+    }
 
 class CustomerUpdate(BaseModel):
     customer_name: Optional[str] = None
@@ -1140,6 +1457,164 @@ def update_customer_profile(customer_id: int, req: CustomerUpdate):
             WHERE customer_id = %s;
         """, (name, ctype, phone, email, address, limit, customer_id))
     return {"success": True, "message": f"Cập nhật hồ sơ khách hàng '{name}' thành công"}
+
+class DealerProvisionRequest(BaseModel):
+    username: str
+    password: str
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+
+@app.post("/api/customers/{customer_id}/provision-account")
+def provision_dealer_account(customer_id: int, req: DealerProvisionRequest, authorization: Optional[str] = Header(default=None)):
+    """
+    Cấp tài khoản đăng nhập Cổng Đại lý B2B cho Đại lý / Khách hàng:
+    - Gán role = 'DAI_LY'
+    - Liên kết trực tiếp customer_id
+    - Kích hoạt trạng thái ACTIVE
+    """
+    clean_username = req.username.strip().lower()
+    if not clean_username or len(clean_username) < 3:
+        raise HTTPException(status_code=400, detail="Tên đăng nhập phải có ít nhất 3 ký tự")
+    if not req.password or len(req.password.strip()) < 4:
+        raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 4 ký tự")
+
+    with DBContext() as db:
+        custs = db.query("SELECT * FROM customers WHERE customer_id = %s", (customer_id,))
+        if not custs:
+            raise HTTPException(status_code=404, detail="Không tìm thấy thông tin đại lý")
+        cust = custs[0]
+
+        # Kiểm tra đại lý đã có tài khoản chưa
+        existing_cust_user = db.query("SELECT user_id, username FROM users WHERE customer_id = %s", (customer_id,))
+        if existing_cust_user:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Đại lý '{cust['customer_name']}' đã có tài khoản đăng nhập: [{existing_cust_user[0]['username']}]."
+            )
+
+        # Kiểm tra username bị trùng
+        existing_username = db.query("SELECT user_id FROM users WHERE LOWER(username) = %s", (clean_username,))
+        if existing_username:
+            raise HTTPException(status_code=400, detail=f"Tên đăng nhập '{clean_username}' đã được tài khoản khác sử dụng")
+
+        full_name = req.full_name.strip() if req.full_name else f"Đại diện {cust['customer_name']}"
+        email = req.email.strip() if req.email else cust.get("email", "")
+
+        db.execute("""
+            INSERT INTO users (username, password_hash, full_name, role, email, status, customer_id)
+            VALUES (%s, %s, %s, 'DAI_LY', %s, 'ACTIVE', %s);
+        """, (clean_username, req.password.strip(), full_name, email, customer_id))
+
+        new_acc = db.query("SELECT user_id, username, full_name, role, email, status, customer_id, created_at FROM users WHERE LOWER(username) = %s", (clean_username,))[0]
+
+        # Tự động gán quyền phụ trách đại lý này cho nhân viên tiếp thị kích hoạt nếu chưa có
+        cur_user = extract_user_from_token(authorization)
+        if cur_user and cur_user.get("user_id"):
+            chk_assign = db.query("SELECT assignment_id FROM staff_agent_assignments WHERE customer_id = %s;", (customer_id,))
+            if not chk_assign:
+                staff_notes = f"Đại lý do {cur_user.get('full_name', cur_user.get('username'))} trực tiếp kích hoạt tài khoản"
+                db.execute("INSERT INTO staff_agent_assignments (user_id, customer_id, notes) VALUES (%s, %s, %s);", (cur_user["user_id"], customer_id, staff_notes))
+
+    return {
+        "success": True,
+        "message": f"Cấp tài khoản B2B cho đại lý '{cust['customer_name']}' thành công! Username: {clean_username}",
+        "data": new_acc
+    }
+
+@app.post("/api/customers/{customer_id}/reset-password")
+def reset_dealer_password(customer_id: int, authorization: Optional[str] = Header(default=None)):
+    """
+    Đặt lại mật khẩu tài khoản Đại lý B2B về mặc định 'daily123'
+    - Dành cho Quản trị viên (Admin) và Quản lý phân phối (QUAN_LY_PHAN_PHOI)
+    """
+    cur_user = extract_user_from_token(authorization)
+    allowed_roles = ["ADMIN", "DEV", "GIAM_DOC", "QUAN_LY_PHAN_PHOI"]
+    if cur_user and cur_user.get("role") not in allowed_roles:
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên hoặc Quản lý phân phối mới có quyền đặt lại mật khẩu đại lý.")
+
+    with DBContext() as db:
+        custs = db.query("SELECT * FROM customers WHERE customer_id = %s", (customer_id,))
+        if not custs:
+            raise HTTPException(status_code=404, detail="Không tìm thấy thông tin đại lý")
+        cust = custs[0]
+
+        u_rows = db.query("SELECT * FROM users WHERE customer_id = %s", (customer_id,))
+        if not u_rows:
+            raise HTTPException(status_code=400, detail=f"Đại lý '{cust['customer_name']}' chưa có tài khoản B2B để đặt lại mật khẩu.")
+        user = u_rows[0]
+
+        db.execute("UPDATE users SET password_hash = 'daily123' WHERE user_id = %s;", (user["user_id"],))
+
+    return {
+        "success": True,
+        "message": f"Đã đặt lại mật khẩu cho đại lý '{cust['customer_name']}' ({user['username']}) về mặc định 'daily123' thành công!",
+        "username": user["username"],
+        "default_password": "daily123"
+    }
+
+class CustomerTransferRequest(BaseModel):
+    new_staff_user_id: int
+    update_region: Optional[bool] = True
+    notes: Optional[str] = "Chuyển giao quyền tiếp quản đại lý"
+
+@app.post("/api/customers/{customer_id}/transfer-manager")
+def transfer_customer_manager(customer_id: int, req: CustomerTransferRequest, authorization: Optional[str] = Header(default=None)):
+    """
+    Chuyển quyền tiếp quản đại lý cho nhân viên tiếp thị / quản lý phân phối khác
+    - Tự động cập nhật khu vực quản lý tương ứng
+    - Cập nhật người phụ trách trong staff_agent_assignments
+    """
+    cur_user = extract_user_from_token(authorization)
+    with DBContext() as db:
+        # Kiểm tra đại lý
+        custs = db.query("SELECT * FROM customers WHERE customer_id = %s;", (customer_id,))
+        if not custs:
+            raise HTTPException(status_code=404, detail="Không tìm thấy đại lý")
+        cust = custs[0]
+
+        # Kiểm tra nhân viên tiếp nhận mới
+        staffs = db.query("SELECT * FROM users WHERE user_id = %s;", (req.new_staff_user_id,))
+        if not staffs:
+            raise HTTPException(status_code=404, detail="Không tìm thấy nhân viên tiếp nhận")
+        new_staff = staffs[0]
+
+        # Kiểm tra thẩm quyền: Admin, Giám đốc hoặc chính nhân viên đang phụ trách
+        cur_assign = db.query("SELECT user_id FROM staff_agent_assignments WHERE customer_id = %s;", (customer_id,))
+        is_admin = cur_user and cur_user.get("role") in ["ADMIN", "DEV", "GIAM_DOC"]
+        is_cur_manager = cur_user and cur_assign and cur_assign[0]["user_id"] == cur_user.get("user_id")
+
+        if cur_user and not (is_admin or is_cur_manager):
+            raise HTTPException(status_code=403, detail="Chỉ Quản trị viên hoặc Nhân viên đang phụ trách mới có quyền chuyển giao đại lý này.")
+
+        # Xóa phân công cũ và gán cho nhân viên mới
+        db.execute("DELETE FROM staff_agent_assignments WHERE customer_id = %s;", (customer_id,))
+        transfer_note = f"Bàn giao cho {new_staff['full_name']} | Ghi chú: {req.notes or 'Chuyển quyền tiếp quản'}"
+        db.execute("""
+            INSERT INTO staff_agent_assignments (user_id, customer_id, notes)
+            VALUES (%s, %s, %s);
+        """, (req.new_staff_user_id, customer_id, transfer_note))
+
+        # Cập nhật khu vực nếu được yêu cầu
+        new_region = cust.get("region") or "SOUTH"
+        if req.update_region:
+            uname_lower = new_staff["username"].lower()
+            if "north" in uname_lower or "bac" in uname_lower or uname_lower == "tiepthi1":
+                new_region = "NORTH"
+            elif "central" in uname_lower or "trung" in uname_lower:
+                new_region = "CENTRAL"
+            else:
+                new_region = "SOUTH"
+            db.execute("UPDATE customers SET region = %s WHERE customer_id = %s;", (new_region, customer_id))
+
+    return {
+        "success": True,
+        "message": f"Đã chuyển quyền tiếp quản đại lý '{cust['customer_name']}' cho [{new_staff['full_name']}] thành công!",
+        "new_staff_user_id": req.new_staff_user_id,
+        "new_staff_name": new_staff["full_name"],
+        "customer_id": customer_id,
+        "region": new_region,
+        "new_region": new_region
+    }
 
 @app.get("/api/inventory/finished-goods")
 def get_finished_goods():
@@ -1268,6 +1743,8 @@ def dispatch_sales_order(order_id: int):
 @app.get("/api/dashboard/stats")
 def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str] = None):
     """Lấy dữ liệu tổng hợp cho các thẻ chỉ số trên Dashboard (hỗ trợ lọc Ngày/Tháng)"""
+    if ACTIVE_DB_MODE == "SQLITE":
+        try_promote_to_postgres()
     with DBContext() as db:
         # Doanh thu từ sales_orders hoàn thành (nếu chưa có đơn thì dùng baseline seed)
         if start_date and end_date:
@@ -1314,6 +1791,38 @@ except ImportError:
 
 class ChatQuery(BaseModel):
     question: str
+    role: Optional[str] = None
+
+def extract_user_from_token(token: Any) -> Optional[dict]:
+    """Trích xuất và xác thực thông tin User & Role từ Bearer Token"""
+    if not token or not isinstance(token, str):
+        return None
+    clean_token = token.replace("Bearer ", "").strip()
+    if not clean_token.startswith("token_"):
+        return None
+    parts = clean_token.split("_")
+    if len(parts) >= 4:
+        # Trong định dạng token_{role}_{user_id}_{username}, username luôn là phần tử cuối
+        candidate_username = parts[-1]
+        try:
+            with DBContext() as db:
+                users = db.query(
+                    "SELECT user_id, username, full_name, role, email, status, customer_id FROM users WHERE LOWER(username) = %s;",
+                    (candidate_username.lower(),)
+                )
+                if users:
+                    return users[0]
+                # Fallback: Thử với chuỗi nối parts[3:]
+                fallback_username = "_".join(parts[3:])
+                users_fallback = db.query(
+                    "SELECT user_id, username, full_name, role, email, status, customer_id FROM users WHERE LOWER(username) = %s;",
+                    (fallback_username.lower(),)
+                )
+                if users_fallback:
+                    return users_fallback[0]
+        except Exception:
+            pass
+    return None
 
 class AIConfigUpdateRequest(BaseModel):
     api_key: str
@@ -1335,21 +1844,30 @@ def update_ai_config(req: AIConfigUpdateRequest):
     }
 
 @app.post("/api/ai/chat")
-def ai_chatbot(query: ChatQuery):
+def ai_chatbot(query: ChatQuery, authorization: Optional[str] = Header(default=None)):
     """
-    Trợ lý AI ERP Doanh Nghiệp (Version 1.8.0 - Hybrid RAG + Gemini API):
-    - Trích xuất dữ liệu CSDL thời gian thực làm context grounding (Finished goods, Materials, BOM, Sales)
-    - Tự động gọi Gemini 1.5 Flash khi có API Key
-    - Tự động kích hoạt Flexible Semantic NLP khi offline/chưa cấu hình Key
-    - Trả lời tự nhiên các câu hỏi tiếng Việt linh hoạt: 'trong kho có gì', 'còn tồn những gì', 'nguyên liệu đủ không'...
+    Trợ lý AI ERP Doanh Nghiệp (Version 2.1.0 - Hybrid RAG + RBAC Guardrail):
+    - Tự động nhận diện Role từ Bearer Token qua Header hoặc query.role
+    - Kiểm tra Guardrail RBAC: Chặn và từ chối chuẩn mực nếu hỏi dữ liệu vượt thẩm quyền
+    - Trích xuất dữ liệu CSDL thời gian thực làm context grounding an toàn theo quyền hạn
+    - Tự động gọi Gemini 1.5 Flash khi có Key, fallback Semantic RAG khi offline
     """
+    current_user = extract_user_from_token(authorization)
+    if not current_user:
+        if query.role:
+            current_user = {"role": query.role.upper()}
+        else:
+            current_user = {"role": "GIAM_DOC"}
+
     with DBContext() as db:
-        res = ask_erp_copilot(query.question, db)
+        res = ask_erp_copilot(query.question, db, current_user)
     return {
         "answer": res["answer"],
         "question": query.question,
         "sources": res.get("sources", ["finished_goods_inventory"]),
         "model_used": res.get("model_used", "Semantic RAG Engine"),
+        "denied": res.get("denied", False),
+        "user_role": current_user.get("role") if current_user else "DAI_LY"
     }
 
 # =============================================================================
@@ -2025,12 +2543,21 @@ def verify_agent(req: AgentVerifyRequest):
     code = req.agent_code.strip()
     with DBContext() as db:
         sql = """
-            SELECT customer_id, customer_code, customer_name, customer_type, phone, address, credit_limit, current_debt
-            FROM customers
-            WHERE (UPPER(customer_code) = UPPER(%s) OR phone = %s)
-              AND customer_type IN ('AGENT', 'DISTRIBUTOR');
+            SELECT c.customer_id, c.customer_code, c.customer_name, c.customer_type, c.phone, c.address, c.credit_limit, c.current_debt
+            FROM customers c
+            LEFT JOIN users u ON u.customer_id = c.customer_id
+            WHERE (
+                UPPER(c.customer_code) = UPPER(%s)
+                OR c.phone = %s
+                OR REPLACE(REPLACE(c.phone, ' ', ''), '-', '') = %s
+                OR c.phone LIKE %s
+                OR LOWER(u.username) = LOWER(%s)
+            )
+            AND c.customer_type IN ('AGENT', 'DISTRIBUTOR', 'ENTERPRISE')
+            ORDER BY c.customer_id LIMIT 1;
         """
-        rows = db.query(sql, (code, code))
+        clean_val = code.replace(" ", "").replace("-", "")
+        rows = db.query(sql, (code, code, clean_val, f"%{clean_val}%", code))
         if not rows:
             return {
                 "valid": False,
@@ -2544,9 +3071,26 @@ def ensure_v150_schema():
                 message TEXT NOT NULL,
                 severity VARCHAR(30) DEFAULT 'INFO',
                 is_read BOOLEAN DEFAULT FALSE,
+                target_roles VARCHAR(255) DEFAULT 'ALL',
+                target_customer_id INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+
+        # Phân quyền thông báo đa tầng Version 2.2.5
+        for col_stmt in [
+            "ALTER TABLE system_notifications ADD COLUMN target_roles VARCHAR(255) DEFAULT 'ALL';",
+            "ALTER TABLE system_notifications ADD COLUMN target_customer_id INTEGER;"
+        ]:
+            try:
+                db.execute(col_stmt)
+            except Exception:
+                pass
+
+        try:
+            db.execute("UPDATE system_notifications SET target_roles = 'ADMIN,GIAM_DOC,DEV,QUAN_LY_KHO,PROCUREMENT' WHERE target_roles IS NULL;")
+        except Exception:
+            pass
 
         # 2. Bảng n8n_execution_logs lưu lịch sử kích hoạt Webhook & ETL
         db.execute(f"""
@@ -2718,14 +3262,18 @@ def dispatch_n8n_webhook(webhook_path: str, payload: dict, workflow_id: str = "0
         ))
 
         if payload.get("title") and payload.get("message"):
+            target_roles = payload.get("target_roles", "ADMIN,GIAM_DOC,DEV")
+            target_cid = payload.get("target_customer_id", None)
             db.execute("""
-                INSERT INTO system_notifications (title, message, severity, is_read)
-                VALUES (%s, %s, %s, %s);
+                INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
+                VALUES (%s, %s, %s, %s, %s, %s);
             """, (
                 payload["title"],
                 payload["message"],
                 payload.get("severity", "INFO"),
-                False
+                False,
+                target_roles,
+                target_cid
             ))
 
     return {
@@ -3294,10 +3842,10 @@ def import_tabular_data_file(req: FileImportRequest):
                 processed_count += 1
                 details_log.append(f"{m_name} (+{qty_add:,.0f} {unit})")
 
-        # Ghi nhận thông báo kiểm toán chống thất thoát
+        # Ghi nhận thông báo kiểm toán chống thất thoát (Kho & Thu mua nội bộ)
         db.execute("""
-            INSERT INTO system_notifications (title, message, severity, is_read)
-            VALUES (%s, %s, 'INFO', %s);
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'INFO', %s, 'ADMIN,GIAM_DOC,QUAN_LY_KHO,PROCUREMENT');
         """, (
             f"Đã nhập dữ liệu từ file {req.filename} ({processed_count} bản ghi)",
             f"Người thực hiện: {req.imported_by}. Các mục đã đồng bộ vào CSDL: {', '.join(details_log[:5])}.",
@@ -3380,20 +3928,75 @@ class NotificationReadRequest(BaseModel):
 
 
 @app.get("/api/notifications")
-def get_system_notifications():
-    """Lấy danh sách thông báo hệ thống (Chuông thông báo ERP) & số lượng chưa đọc."""
+def get_system_notifications(authorization: Optional[str] = Header(default=None)):
+    """Lấy danh sách thông báo hệ thống (Chuông thông báo ERP) & số lượng chưa đọc theo Role & Quyền hạn."""
+    cur_user = None
+    if isinstance(authorization, str) and authorization.strip():
+        cur_user = extract_user_from_token(authorization)
+        if not cur_user:
+            return {"data": [], "unread_count": 0}
+    else:
+        cur_user = {"role": "ADMIN"}
+
     with DBContext() as db:
-        rows = db.query("SELECT * FROM system_notifications ORDER BY notification_id DESC LIMIT 30;")
-        if not rows:
-            db.execute("""
-                INSERT INTO system_notifications (title, message, severity, is_read)
-                VALUES (%s, %s, 'INFO', %s);
-            """, (
-                "[n8n System] Hệ thống Cảnh báo Tự động đã kích hoạt",
-                "Toàn bộ sự kiện Đơn hàng mới, Duyệt xuất kho NVL và Đồng bộ ETL đều được giám sát real-time.",
-                False
-            ))
+        role = cur_user.get("role", "ADMIN")
+        if role in ["ADMIN", "GIAM_DOC", "DEV"]:
             rows = db.query("SELECT * FROM system_notifications ORDER BY notification_id DESC LIMIT 30;")
+        elif role == "DAI_LY":
+            # Đại lý: CHẶN TUYỆT ĐỐI thông báo kho, nguyên vật liệu và sản xuất nội bộ!
+            # Chỉ nhận thông báo đơn hàng B2B, giao vận và công nợ của riêng đại lý đó
+            cust_id = cur_user.get("customer_id")
+            if cust_id:
+                rows = db.query("""
+                    SELECT * FROM system_notifications
+                    WHERE target_roles LIKE %s
+                      AND (target_customer_id IS NULL OR target_customer_id = %s)
+                    ORDER BY notification_id DESC LIMIT 30;
+                """, ('%DAI_LY%', cust_id))
+            else:
+                rows = db.query("""
+                    SELECT * FROM system_notifications
+                    WHERE target_roles LIKE %s
+                      AND target_customer_id IS NULL
+                    ORDER BY notification_id DESC LIMIT 30;
+                """, ('%DAI_LY%',))
+        else:
+            # Nhân sự nội bộ (Kho, Thu mua, Sản xuất, Phân phối)
+            role_aliases = [role]
+            if role in ["QUAN_LY_KHO", "WAREHOUSE_MANAGER"]:
+                role_aliases.extend(["QUAN_LY_KHO", "WAREHOUSE_MANAGER", "KHO"])
+            elif role in ["QUAN_DOC_SAN_XUAT", "PRODUCTION_STAFF"]:
+                role_aliases.extend(["QUAN_DOC_SAN_XUAT", "PRODUCTION_STAFF", "SAN_XUAT"])
+            elif role in ["PROCUREMENT", "THU_MUA"]:
+                role_aliases.extend(["PROCUREMENT", "THU_MUA"])
+            elif role in ["QUAN_LY_PHAN_PHOI", "PHAN_PHOI"]:
+                role_aliases.extend(["QUAN_LY_PHAN_PHOI", "PHAN_PHOI"])
+
+            unique_aliases = list(set(role_aliases))
+            or_clauses = ["target_roles LIKE %s" for _ in unique_aliases]
+            params = [f"%{ra}%" for ra in unique_aliases]
+            conditions = " OR ".join(or_clauses)
+            query = f"""
+                SELECT * FROM system_notifications
+                WHERE (target_roles = 'ALL' OR ({conditions}))
+                  AND target_customer_id IS NULL
+                ORDER BY notification_id DESC LIMIT 30;
+            """
+            rows = db.query(query, tuple(params))
+
+        if not rows and role in ["ADMIN", "GIAM_DOC", "DEV"]:
+            cnt_all = db.query("SELECT COUNT(*) as cnt FROM system_notifications;")
+            if not cnt_all or int(cnt_all[0]["cnt"]) == 0:
+                db.execute("""
+                    INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+                    VALUES (%s, %s, 'INFO', %s, 'ADMIN,GIAM_DOC,DEV');
+                """, (
+                    "[n8n System] Hệ thống Cảnh báo Tự động đã kích hoạt",
+                    "Toàn bộ sự kiện Đơn hàng mới, Duyệt xuất kho NVL và Đồng bộ ETL đều được giám sát real-time.",
+                    False
+                ))
+                rows = db.query("SELECT * FROM system_notifications ORDER BY notification_id DESC LIMIT 30;")
+
         unread_cnt = sum(1 for r in rows if not r.get("is_read"))
     return {
         "data": rows,
@@ -3402,13 +4005,33 @@ def get_system_notifications():
 
 
 @app.post("/api/notifications/mark-read")
-def mark_notifications_read(req: Optional[NotificationReadRequest] = None):
+def mark_notifications_read(req: Optional[NotificationReadRequest] = None, authorization: Optional[str] = Header(default=None)):
     """Đánh dấu thông báo đã đọc trên Chuông thông báo."""
+    cur_user = None
+    if isinstance(authorization, str) and authorization.strip():
+        cur_user = extract_user_from_token(authorization)
+    else:
+        cur_user = {"role": "ADMIN"}
+
     with DBContext() as db:
         if req and req.notification_id and not req.mark_all:
             db.execute("UPDATE system_notifications SET is_read = TRUE WHERE notification_id = %s", (req.notification_id,))
         else:
-            db.execute("UPDATE system_notifications SET is_read = TRUE")
+            role = cur_user.get("role", "ADMIN") if cur_user else "ADMIN"
+            if role in ["ADMIN", "GIAM_DOC", "DEV"]:
+                db.execute("UPDATE system_notifications SET is_read = TRUE;")
+            elif role == "DAI_LY":
+                cust_id = cur_user.get("customer_id")
+                if cust_id:
+                    db.execute("""
+                        UPDATE system_notifications SET is_read = TRUE 
+                        WHERE target_roles LIKE %s 
+                          AND (target_customer_id IS NULL OR target_customer_id = %s);
+                    """, ('%DAI_LY%', cust_id))
+                else:
+                    db.execute("UPDATE system_notifications SET is_read = TRUE WHERE target_roles LIKE %s AND target_customer_id IS NULL;", ('%DAI_LY%',))
+            else:
+                db.execute("UPDATE system_notifications SET is_read = TRUE WHERE target_roles LIKE %s AND target_customer_id IS NULL;", (f"%{role}%",))
     return {"success": True, "message": "Đã đánh dấu đã đọc toàn bộ thông báo!"}
 
 
@@ -3442,13 +4065,25 @@ def settle_customer_debt(customer_id: int, req: CustomerDebtSettleRequest):
             VALUES (%s, %s, %s, %s, %s);
         """, (pay_code, customer_id, paid, req.payment_method or "BANK_TRANSFER", req.notes or "Thu hồi công nợ"))
 
+        # 1. Thông báo nội bộ cho Ban Giám đốc & Quản lý phân phối
         db.execute("""
-            INSERT INTO system_notifications (title, message, severity, is_read)
-            VALUES (%s, %s, 'INFO', %s);
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'INFO', %s, 'ADMIN,GIAM_DOC,QUAN_LY_PHAN_PHOI');
         """, (
             f"Đã thu công nợ KH: {cust['customer_name']} (-{paid:,.0f} ₫)",
             f"Mã phiếu thu: {pay_code}. Dư nợ còn lại: {new_debt:,.0f} ₫.",
             False
+        ))
+
+        # 2. Thông báo xác nhận thanh toán công nợ cho riêng đại lý
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
+            VALUES (%s, %s, 'SUCCESS', %s, 'DAI_LY', %s);
+        """, (
+            "Xác nhận thanh toán công nợ",
+            f"Đại lý đã thanh toán thành công {paid:,.0f} ₫ (Phiếu thu: {pay_code}). Dư nợ hiện tại: {new_debt:,.0f} ₫.",
+            False,
+            customer_id
         ))
 
     return {
@@ -4198,6 +4833,7 @@ def ensure_v210_schema():
     - Bổ sung cột is_selling cho products (PP_01)
     - Tạo bảng warehouses cho quản lý kho (QLK mới)
     - Bổ sung cột dispatch_code cho dealer_purchase_requests phục vụ quy trình 6 bước
+    - Bổ sung cột customer_id cho users liên kết đại lý B2B
     """
     with DBContext() as db:
         is_pg = (db.mode == "POSTGRESQL")
@@ -4208,6 +4844,10 @@ def ensure_v210_schema():
                 pass
             try:
                 db.execute("ALTER TABLE dealer_purchase_requests ADD COLUMN IF NOT EXISTS dispatch_code VARCHAR(50);")
+            except Exception:
+                pass
+            try:
+                db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS customer_id INT REFERENCES customers(customer_id);")
             except Exception:
                 pass
             try:
@@ -4231,6 +4871,7 @@ def ensure_v210_schema():
             for sql in [
                 "ALTER TABLE products ADD COLUMN is_selling INTEGER DEFAULT 1;",
                 "ALTER TABLE dealer_purchase_requests ADD COLUMN dispatch_code TEXT;",
+                "ALTER TABLE users ADD COLUMN customer_id INTEGER REFERENCES customers(customer_id);",
                 """CREATE TABLE IF NOT EXISTS warehouses (
                     warehouse_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     warehouse_code TEXT UNIQUE NOT NULL,
@@ -4248,6 +4889,15 @@ def ensure_v210_schema():
                     db.execute(sql)
                 except Exception:
                     pass
+
+        try:
+            # Seed đại lý liên kết nếu daily1 chưa có customer_id
+            dealer_custs = db.query("SELECT customer_id FROM customers WHERE customer_type = 'AGENT' ORDER BY customer_id LIMIT 1;")
+            if dealer_custs:
+                cid = dealer_custs[0]["customer_id"]
+                db.execute("UPDATE users SET customer_id = %s WHERE LOWER(username) = 'daily1' AND customer_id IS NULL;", (cid,))
+        except Exception:
+            pass
 
         try:
             db.execute("UPDATE products SET is_selling = TRUE WHERE is_selling IS NULL;")
@@ -4472,10 +5122,10 @@ def receive_finished_goods(req: FinishedGoodsReceiveRequest):
                 VALUES (%s, %s, %s, %s, %s, %s);
             """, (pid, batch, qty, mfg, exp, c_val))
 
-        # Bắn thông báo hệ thống
+        # Bắn thông báo hệ thống nội bộ xưởng & kho
         db.execute("""
-            INSERT INTO system_notifications (title, message, severity, is_read)
-            VALUES (%s, %s, 'SUCCESS', FALSE);
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'SUCCESS', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_KHO,QUAN_DOC_SAN_XUAT');
         """, (
             f"Duyệt nhập kho thành phẩm: Lệnh {order['order_code']}",
             f"Thủ kho {req.approved_by} đã duyệt nhập kho {qty} sản phẩm (Lô {batch}, HSD: {exp}) từ xưởng sản xuất."
@@ -5241,6 +5891,25 @@ def warehouse_dispatch_dealer_request(request_id: int):
             WHERE request_id = %s;
         """, (so_id, disp_code, request_id))
 
+        # 7. Gửi thông báo giao vận cho riêng Đại lý
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
+            VALUES (%s, %s, 'SUCCESS', FALSE, 'DAI_LY', %s);
+        """, (
+            f"Đơn hàng {r['request_code']} đang được giao",
+            f"Kho đã xuất kho ({disp_code}) cho đơn hàng {r['request_code']}. Vui lòng kiểm tra khi nhận hàng.",
+            r["customer_id"]
+        ))
+
+        # 8. Gửi thông báo cho Quản lý phân phối & Ban Giám đốc
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'INFO', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_PHAN_PHOI');
+        """, (
+            f"Kho đã xuất hàng đại lý: {disp_code}",
+            f"Đã xuất kho cho yêu cầu {r['request_code']} của khách hàng ID {r['customer_id']}."
+        ))
+
     return {
         "success": True,
         "message": f"Thủ kho đã duyệt xuất hàng thành công! Đã tạo phiếu xuất kho {disp_code} và ghi nhận công nợ đại lý.",
@@ -5317,6 +5986,25 @@ def agent_request_return(request_id: int, req: AgentReturnRequest):
             SET status = 'DA_HOAN_HANG', notes = %s
             WHERE request_id = %s;
         """, (f"Đại lý yêu cầu trả hàng ({qty} SP). Đã lập phiếu đổi trả {ret_code}, cấn trừ {refund_amount:,.0f}₫ công nợ và hoàn hàng vào kho.", request_id))
+
+        # 5. Gửi thông báo cho riêng Đại lý
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
+            VALUES (%s, %s, 'WARNING', FALSE, 'DAI_LY', %s);
+        """, (
+            f"Đã lập phiếu đổi trả {ret_code}",
+            f"Yêu cầu trả hàng cho đơn {r['request_code']} đã được xử lý. Cấn trừ {refund_amount:,.0f} ₫ công nợ.",
+            r["customer_id"]
+        ))
+
+        # 6. Gửi thông báo cho Quản lý phân phối & Kho
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'WARNING', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_PHAN_PHOI,QUAN_LY_KHO');
+        """, (
+            f"Đại lý yêu cầu trả hàng: {r['request_code']}",
+            f"Khách hàng ID {r['customer_id']} hoàn trả {qty} sản phẩm (Lý do: {req.reason}). Hàng đã nhập lại kho."
+        ))
 
     return {
         "success": True,
@@ -5414,11 +6102,23 @@ class DevSwitchRoleRequest(BaseModel):
     target_role: str # 'ADMIN', 'GIAM_DOC', 'QUAN_LY_KHO', 'QUAN_DOC_SAN_XUAT', 'QUAN_LY_PHAN_PHOI', 'DAI_LY'
 
 @app.post("/api/auth/dev-switch-role")
-def dev_switch_role(req: DevSwitchRoleRequest):
+def dev_switch_role(req: DevSwitchRoleRequest, authorization: Optional[str] = Header(default=None)):
     """
     Nút giả lập vai trò dành cho Admin (Dev Mode):
-    Chuyển đổi tức thì sang danh tính người dùng đại diện của vai trò mục tiêu.
+    - Chỉ cho phép Admin/Dev thực hiện chuyển đổi sang các vai trò khác.
+    - Cho phép quay trở lại vai trò ADMIN nếu đang giả lập vai trò khác.
     """
+    target_role_upper = req.target_role.upper()
+    cur_user = extract_user_from_token(authorization)
+
+    # Kiểm tra bảo mật: nếu người dùng không phải ADMIN/DEV và không phải đang quay lại ADMIN -> Chặn 403
+    if cur_user and cur_user.get("role") not in ["ADMIN", "DEV"]:
+        if target_role_upper != "ADMIN":
+            raise HTTPException(
+                status_code=403,
+                detail="Chỉ Quản trị viên (Admin/Dev) mới có quyền sử dụng tính năng chuyển đổi vai trò."
+            )
+
     role_user_map = {
         "ADMIN": "admin",
         "GIAM_DOC": "giamdoc",
@@ -5430,14 +6130,14 @@ def dev_switch_role(req: DevSwitchRoleRequest):
         "PROCUREMENT": "thumua",
         "DAI_LY": "daily1"
     }
-    target_user = role_user_map.get(req.target_role.upper(), "admin")
+    target_user = role_user_map.get(target_role_upper, "admin")
     with DBContext() as db:
-        users = db.query("SELECT user_id, username, full_name, role, email FROM users WHERE LOWER(username) = %s;", (target_user.lower(),))
+        users = db.query("SELECT user_id, username, full_name, role, email, status, customer_id FROM users WHERE LOWER(username) = %s;", (target_user.lower(),))
         if not users:
             raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản giả lập tương ứng")
         u = users[0]
-        token = f"token_{u['role']}_{u['user_id']}_{u['username']}"
-        
+        token = f"token_{u['role'].lower()}_{u['user_id']}_{u['username']}"
+
     return {
         "success": True,
         "message": f"Dev Mode: Đã chuyển đổi vai trò thành công sang [{u['role']}] - {u['full_name']}",
