@@ -869,5 +869,65 @@ Phiên bản 2.2.5 khắc phục triệt để lỗ hổng phân quyền dữ li
   - Toàn bộ Frontend Component Tests: **15/15 tests PASS 100%**.
   - Đóng gói Vite build SPA thành công trong **1.36s**.
 
+---
+
+# Changelog: Version 2.3.0
+**Date:** 2026-12-01
+
+## Overview
+Phiên bản 2.3.0 tái cấu trúc toàn diện luồng nghiệp vụ và giao diện UI cho **Quản Lý Kho (`QUAN_LY_KHO`)** và **Quản Đốc Sản Xuất (`QUAN_DOC_SAN_XUAT`)** theo đúng bản vẽ Wireframe phân quyền rành mạch, loại bỏ xung đột chức năng bán hàng/sản xuất giữa các tác nhân:
+1. **Phân quyền & Bố cục Sidebar Chuyên Biệt:**
+   - **Quản Lý Kho (`QUAN_LY_KHO`):** Gỡ bỏ `Sản xuất & Xưởng`, `Cổng Bán Hàng`, `Đơn bán hàng` và nút `+ Lập đơn bán hàng mới`. Thay bằng 4 phân mục chuẩn: `Kho và nhà cung cấp`, `Nhập và xuất nguyên vật liệu`, `Nhập và xuất thành phẩm`, `Tạo báo cáo`.
+   - **Quản Đốc Sản Xuất (`QUAN_DOC_SAN_XUAT`):** Chuẩn hóa 5 phân mục: `Sản phẩm & Định mức BOM`, `Xưởng sản xuất`, `Tạo lệnh sản xuất`, `Yêu cầu lệnh SX bổ sung từ đại lý`, `Báo cáo`.
+2. **Mở rộng Nghiệp Vụ Kho & Xưởng:**
+   - Thủ kho duyệt xuất NVL với 3 nhánh: Chấp nhận / Hẹn bổ sung NVL (tự sinh phiếu mua thiếu) / Từ chối.
+   - Bổ sung quản lý Lô, Ngày nhập, HSD, Vị trí kho cho NVL; Chọn trực tiếp Kho lưu trữ thành phẩm khi duyệt nhập kho TP; Lưu lịch sử lệnh SX đã nhập kho kèm ngày duyệt và tên kho.
+   - Kiểm định phân loại đổi trả hàng: tách bạch SL đạt chuẩn (cộng tồn kho bán) và SL lỗi/hao hụt (`warehouse_loss_logs`).
+   - Quản đốc SX bổ sung Form Nghiệm thu (tính tỷ lệ đạt chuẩn/hao hụt) trước khi gửi lệnh nhập kho TP sang Kho; duyệt/hẹn lịch yêu cầu SX bổ sung từ đại lý.
+
+## Fixes & Edits
+- **Backend ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):** Bổ sung `ensure_v230_schema()`, sửa lỗi tham chiếu cột `lot_number`/`manufactured_date` trong `receive_finished_goods`, thêm các endpoints mới (`/api/bom/{id}/history`, `/api/material-requisitions/{id}/decide`, `/api/material-purchase-requests`, `/api/production-orders/{id}/inspect-and-complete`, `/api/production-orders/{id}/cancel`, `/api/inventory/received-production-orders`, `/api/distribution/returns/{id}/inspect`, `/api/warehouse/loss-logs`, `/api/production/dealer-shortage-requests`).
+- **Frontend ([Sidebar.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/components/Sidebar.jsx), [App.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/App.jsx), [Inventory.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Inventory.jsx), [Production.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Production.jsx), [Sales.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Sales.jsx), [api.js](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/services/api.js)):** Triển khai đầy đủ giao diện và bảo vệ RBAC mới.
+- **Báo cáo tiến độ ([BAO_CAO_TIEN_DO_DO_AN_2026_11_30.md](file:///d:/Đồ%20Án%20tốt%20nghiệp/docs/reports/BAO_CAO_TIEN_DO_DO_AN_2026_11_30.md)):** Cập nhật đồng nhất 100% luồng nghiệp vụ v2.3.0.
+- **Kiểm thử TDD & Build:**
+  - Backend Unit Tests: **47/47 tests PASS 100%** (PostgreSQL).
+  - Frontend Vitest Suite: **17/17 tests PASS 100%** (5/5 test files).
+  - Production Build (`vite build`): Hoàn tất trong **1.02s**.
+
+---
+
+# Changelog: Version 2.4.0
+**Date:** 2026-12-04
+
+## Overview
+Phiên bản 2.4.0 hoàn thiện toàn diện quy trình nghiệp vụ & giao diện chuyên biệt cho **Phân phối (`QUAN_LY_PHAN_PHOI`)** và **Đại lý B2B (`DAI_LY`)**, chuẩn hóa luồng sản xuất 1 chiều 6 bước, đồng thời rà soát TDD trực tiếp đa vai trò trên PostgreSQL thật & trình duyệt Chrome (56/56 backend tests, 22/22 frontend tests, 12/12 màn hình Chrome pass 0 lỗi).
+
+## Errors Found
+- **Kho (`GET /api/warehouses/{id}/transactions`):** Lỗi `500` do tham chiếu cột sai `d.dispatched_at` (thực tế là `dispatch_date`) và chưa tách bạch Kho NVL với Kho Thành phẩm.
+- **Chống âm NVL:** `start_production_order` cho phép Quản đốc tự chạy khi lệnh còn `PENDING` và trừ trùng NVL gây âm tồn kho trên DB.
+- **BOM & Lịch sử phiên bản:** `Production.jsx` gọi sai tên hàm (`api.getBom`/`api.updateBom` thay vì `api.getBOM`/`api.updateBOM`), và `ensure_v230_schema()` gặp lỗi serialize `Decimal` sang JSON trên PostgreSQL.
+- **Tương thích PostgreSQL thực tế (phát hiện khi test đa vai trò & Chrome):**
+  - `production_orders.status VARCHAR(20)` quá ngắn với `'PENDING_WAREHOUSE_RECEIPT'` (25 ký tự) gây lỗi `500` khi Nghiệm thu SX.
+  - `create_dealer_purchase_request` ném `500 InvalidDatetimeFormat` khi `expected_delivery_date` là chuỗi rỗng `""`.
+  - `get_distribution_reports()` kiểm tra `db.mode == "POSTGRES"` thay vì `"POSTGRESQL"` gây lỗi `500`.
+  - `get_production_monthly_summary()` truy vấn cột không tồn tại `po.total_cost` gây `500`.
+- **Dashboard BI (`GD_09` & `GD_07`):** Hiển thị `NaN` / `NaN ₫` ở các cột dự báo nhu cầu 30 ngày, chênh lệch, doanh thu, chi phí vốn và đã thanh toán do lệch tên trường giữa BE và FE.
+
+## Fixes & Edits
+- **Phân hệ Phân phối 5 mục & Chiết khấu riêng ([DistributionPortal.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/DistributionPortal.jsx), [Sidebar.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/components/Sidebar.jsx), [App.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/App.jsx), [main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - Giao diện 5 phân mục (`Sản phẩm & Chính sách giá`, `Đại lý`, `Yêu cầu / Đơn hàng`, `Thanh toán, công nợ và đổi trả`, `Báo cáo phân phối`).
+  - Thêm cột `customers.discount_rate` (mặc định 18%-22%), API chỉnh chiết khấu riêng, lịch sử mua hàng từng đại lý, ẩn SP ngừng bán khi tạo đơn mới, cập nhật đơn 1 chiều (`PUT /api/sales-orders/{id}/status`), thanh toán 1 phần/toàn phần + lịch sử phiếu thu, xác nhận đổi trả đồng bộ Kho, báo cáo tổng hợp phân phối.
+- **Phân hệ Đại lý B2B 3 mục ([DealerPortal.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/DealerPortal.jsx), [main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py)):**
+  - Giao diện 3 phân mục (`Đặt hàng`, `Lịch sử đặt hàng`, `Công nợ và hóa đơn`).
+  - Lọc SP đang bán kèm giá ưu đãi theo `discount_rate`, đặt hàng tự chuyển lịch sử, xác nhận nhận hàng / yêu cầu trả hàng, lịch sử thanh toán và xuất/in hóa đơn (`GET /api/dealer/invoices`).
+- **Luồng SX 1 chiều 6 bước & Sửa lỗi PostgreSQL + Dashboard BI ([main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py), [schema.sql](file:///d:/Đồ%20Án%20tốt%20nghiệp/database/schema.sql), [Production.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Production.jsx), [Dashboard.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Dashboard.jsx)):**
+  - Siết luồng `PENDING → MATERIALS_APPROVED → IN_PROGRESS → PENDING_WAREHOUSE_RECEIPT → COMPLETED`, dọn tồn kho NVL âm & lô TP test ảo, nới `status VARCHAR(40)`, chuẩn hóa `expected_delivery_date` rỗng về `NULL`, sửa báo cáo phân phối/SX và đồng bộ trường JSON cho `GD_07` & `GD_09`.
+- **Kiểm thử TDD & Chrome Live E2E:**
+  - **Backend PostgreSQL (`test_backend.py` + `test_director_e2e_tdd.py`):** **56 / 56 tests PASSED**.
+  - **Frontend Vitest:** **7 / 7 test files (`22 / 22 tests PASSED`)**.
+  - **Production Build (`vite build`):** Thành công (`0` lỗi).
+  - **Chrome E2E Audit (`http://127.0.0.1:8000`):** 12 / 12 luồng màn hình qua 5 vai trò pass hoàn toàn (0 console errors, 0 HTTP ≥ 400).
+
+
 
 

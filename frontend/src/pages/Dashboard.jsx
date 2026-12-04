@@ -451,8 +451,11 @@ export default function Dashboard({ addToast }) {
                 </tr>
               ) : (
                 stockDemandForecast.map((item) => {
-                  const isRed = item.alert_level === 'CRITICAL_SHORTAGE'
-                  const isYellow = item.alert_level === 'WARNING_LOW'
+                  const isRed = (item.alert_level || item.status) === 'CRITICAL_SHORTAGE'
+                  const isYellow = (item.alert_level || item.status) === 'WARNING_LOW' || item.status === 'LOW_STOCK'
+                  const demand30d = Number(item.projected_demand_30d ?? item.forecast_demand_30d ?? 0)
+                  const gapQty = Number(item.gap_quantity ?? item.difference ?? 0)
+                  const unitLabel = item.unit || 'Đơn vị'
                   return (
                     <tr key={item.product_id}>
                       <td>
@@ -460,13 +463,13 @@ export default function Dashboard({ addToast }) {
                         <div style={{ fontSize: '0.74rem', color: '#64748b' }}>Mã: {item.product_code}</div>
                       </td>
                       <td style={{ fontWeight: 700, color: '#f8fafc' }}>
-                        {Number(item.current_stock).toLocaleString('vi-VN')} {item.unit}
+                        {Number(item.current_stock ?? 0).toLocaleString('vi-VN')} {unitLabel}
                       </td>
                       <td style={{ fontWeight: 700, color: '#38bdf8' }}>
-                        {Number(item.projected_demand_30d).toLocaleString('vi-VN')} {item.unit}
+                        {demand30d.toLocaleString('vi-VN')} {unitLabel}
                       </td>
-                      <td style={{ fontWeight: 700, color: item.gap_quantity < 0 ? '#f43f5e' : '#10b981' }}>
-                        {item.gap_quantity > 0 ? `+${Number(item.gap_quantity).toLocaleString('vi-VN')}` : Number(item.gap_quantity).toLocaleString('vi-VN')} {item.unit}
+                      <td style={{ fontWeight: 700, color: gapQty < 0 ? '#f43f5e' : '#10b981' }}>
+                        {gapQty > 0 ? `+${gapQty.toLocaleString('vi-VN')}` : gapQty.toLocaleString('vi-VN')} {unitLabel}
                       </td>
                       <td style={{ fontWeight: 600, color: item.days_of_supply < 15 ? '#f43f5e' : '#cbd5e1' }}>
                         {item.days_of_supply} ngày
@@ -577,25 +580,30 @@ export default function Dashboard({ addToast }) {
                 </tr>
               ) : (
                 filteredCustomerFin.map((cf) => {
-                  const isHighRisk = cf.risk_level === 'HIGH' || cf.risk_level === 'OVERDUE'
+                  const isHighRisk = cf.risk_level === 'HIGH' || cf.risk_level === 'OVERDUE' || cf.debt_status === 'DANGER'
+                  const totalSales = Number(cf.total_sales ?? cf.total_revenue ?? 0)
+                  const totalCogs = Number(cf.total_cogs ?? cf.estimated_cogs ?? 0)
+                  const grossProfit = Number(cf.gross_profit ?? 0)
+                  const marginPct = Number(cf.gross_margin_pct ?? cf.margin_pct ?? 0)
+                  const paidAmt = Number(cf.paid_amount ?? 0)
                   return (
                     <tr key={cf.customer_id}>
                       <td style={{ fontWeight: 700, color: '#38bdf8' }}>{cf.customer_code}</td>
                       <td style={{ fontWeight: 600 }}>{cf.customer_name}</td>
                       <td style={{ fontWeight: 700, color: '#f8fafc' }}>
-                        {Number(cf.total_sales).toLocaleString('vi-VN')} ₫
+                        {totalSales.toLocaleString('vi-VN')} ₫
                       </td>
                       <td style={{ color: '#cbd5e1' }}>
-                        {Number(cf.total_cogs).toLocaleString('vi-VN')} ₫
+                        {totalCogs.toLocaleString('vi-VN')} ₫
                       </td>
                       <td style={{ fontWeight: 700, color: '#10b981' }}>
-                        {Number(cf.gross_profit).toLocaleString('vi-VN')} ₫
+                        {grossProfit.toLocaleString('vi-VN')} ₫
                       </td>
                       <td style={{ fontWeight: 600, color: '#38bdf8' }}>
-                        {cf.gross_margin_pct}%
+                        {marginPct}%
                       </td>
                       <td style={{ color: '#94a3b8' }}>
-                        {Number(cf.paid_amount).toLocaleString('vi-VN')} ₫
+                        {paidAmt.toLocaleString('vi-VN')} ₫
                       </td>
                       <td style={{ fontWeight: 700, color: cf.current_debt > 0 ? '#f59e0b' : '#10b981' }}>
                         {Number(cf.current_debt).toLocaleString('vi-VN')} ₫

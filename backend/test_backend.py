@@ -271,11 +271,18 @@ class TestVersion140RBACAndGeoPersonalizationAndAI(unittest.TestCase):
         approve_res = approve_material_requisition(target_req["req_id"])
         self.assertTrue(approve_res["success"])
 
-        # Kiểm tra sau khi duyệt: Phiếu chuyển APPROVED, Lệnh SX chuyển IN_PROGRESS
+        # Kiểm tra sau khi Kho duyệt: Phiếu chuyển APPROVED, Lệnh SX chuyển MATERIALS_APPROVED -> Quản đốc bấm Bắt đầu -> IN_PROGRESS
         reqs_after = get_material_requisitions()["data"]
         updated_req = next((r for r in reqs_after if r["req_id"] == target_req["req_id"]), None)
         self.assertEqual(updated_req["status"], "APPROVED")
-        self.assertEqual(updated_req["po_status"], "IN_PROGRESS")
+        self.assertEqual(updated_req["po_status"], "MATERIALS_APPROVED")
+
+        from main import start_production_order
+        start_res = start_production_order(po_id)
+        self.assertTrue(start_res["success"])
+        reqs_started = get_material_requisitions()["data"]
+        started_req = next((r for r in reqs_started if r["req_id"] == target_req["req_id"]), None)
+        self.assertEqual(started_req["po_status"], "IN_PROGRESS")
 
     def test_procurement_material_import_with_market_price(self):
         """Kiểm tra bộ phận Thu mua nhập kho NVL với đơn giá thị trường biến động"""
@@ -509,17 +516,30 @@ class TestVersion140RBACAndGeoPersonalizationAndAI(unittest.TestCase):
         self.assertIn("products", res5["sources"])
 
     def test_v180_gemini_ai_configuration_api(self):
-        """Version 1.8.0 Seam 2: Kiểm tra API lấy và cập nhật cấu hình Gemini API Key"""
+        """Version 1.8.0 Seam 2: Kiểm tra API lấy và cập nhật cấu hình Gemini API Key (giữ nguyên cấu hình thật)"""
         from main import get_ai_config, update_ai_config, AIConfigUpdateRequest
-        cfg = get_ai_config()
-        self.assertIn("gemini_configured", cfg)
-        self.assertIn("active_model", cfg)
+        import json as _json
+        cfg_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".ai_config.json")
+        orig_data = None
+        if os.path.isfile(cfg_file):
+            with open(cfg_file, "r", encoding="utf-8") as f:
+                orig_data = _json.load(f)
 
-        # Cập nhật thử cấu hình
-        up_res = update_ai_config(AIConfigUpdateRequest(api_key="AIzaSyTestMockKeyForTddVerification123", model="gemini-1.5-flash"))
-        self.assertTrue(up_res["success"])
-        self.assertTrue(up_res["gemini_configured"])
-        self.assertEqual(up_res["active_model"], "gemini-1.5-flash")
+        try:
+            cfg = get_ai_config()
+            self.assertIn("gemini_configured", cfg)
+            self.assertIn("active_model", cfg)
+
+            # Cập nhật thử cấu hình
+            up_res = update_ai_config(AIConfigUpdateRequest(api_key="AIzaSyTestMockKeyForTddVerification123", model="gemini-1.5-flash"))
+            self.assertTrue(up_res["success"])
+            self.assertTrue(up_res["gemini_configured"])
+            self.assertEqual(up_res["active_model"], "gemini-1.5-flash")
+        finally:
+            if orig_data is not None:
+                update_ai_config(AIConfigUpdateRequest(api_key=orig_data.get("api_key", ""), model=orig_data.get("model", "gemini-1.5-flash")))
+            else:
+                update_ai_config(AIConfigUpdateRequest(api_key="", model="gemini-1.5-flash"))
 
 
 class TestCanonicalDatabaseSeam(unittest.TestCase):
@@ -664,7 +684,7 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         req2 = create_dealer_purchase_request(DealerRequestCreate(
             agent_code="AGENT-001",
             product_id=1,
-            quantity_requested=99999,
+            quantity_requested=9999999,
             notes="Đại lý đặt dự án siêu lớn thiếu kho"
         ))
         self.assertTrue(req2["success"])
@@ -1035,6 +1055,505 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         notis_daily_after = get_system_notifications(authorization="token_dai_ly_9_daily1")["data"]
         debt_notis = [n for n in notis_daily_after if "Xác nhận thanh toán công nợ" in n["title"]]
         self.assertGreaterEqual(len(debt_notis), 1, "Đại lý phải nhận được thông báo thanh toán công nợ của chính mình")
+
+    def test_v230_warehouse_defer_and_purchase_shortage_workflow(self):
+        """Version 2.3.0: Hẹn bổ sung NVL thiếu -> Tự động sinh lệnh mua thêm -> Duyệt nhập kho -> Duyệt xuất NVL"""
+        from main import (
+            decide_material_requisition,
+            RequisitionDecisionRequest,
+            get_material_purchase_requests,
+            approve_material_purchase_request,
+            MaterialPurchaseApproveBody,
+        )
+        # Tạo PO lớn để chắc chắn thiếu ít nhất 1 NVL
+        po_res = create_production_order(
+            ProductionOrderCreate(product_id=1, target_quantity=500000, notes="Test Hẹn Bổ Sung NVL")
+        )
+        po_id = po_res["id"]
+        reqs = get_material_requisitions()["data"]
+        target_req = next(r for r in reqs if r["prod_order_id"] == po_id)
+
+        # Thủ kho bấm Hẹn bổ sung NVL
+        defer_res = decide_material_requisition(
+            target_req["req_id"],
+            RequisitionDecisionRequest(action="DEFER_FOR_RESTOCK", promised_restock_date="2026-12-10")
+        )
+        self.assertTrue(defer_res["success"])
+        self.assertEqual(defer_res["status"], "CHO_BO_SUNG_NVL")
+        self.assertGreaterEqual(len(defer_res["purchase_requests_created"]), 1)
+
+        # Kiểm tra danh sách cần mua thêm NVL thiếu
+        pr_list = get_material_purchase_requests()["data"]
+        linked_prs = [p for p in pr_list if p.get("source_requisition_id") == target_req["req_id"] and p["status"] == "PENDING_PURCHASE"]
+        self.assertGreaterEqual(len(linked_prs), 1)
+
+        # Thủ kho duyệt mua thêm NVL thiếu đầu tiên
+        app_pr = approve_material_purchase_request(linked_prs[0]["purchase_req_id"], MaterialPurchaseApproveBody(approved_by="kho"))
+        self.assertTrue(app_pr["success"])
+        self.assertTrue(app_pr["receipt_code"].startswith("IMP-NVL-"))
+
+    def test_v230_production_inspect_receive_warehouse_history(self):
+        """Version 2.3.0: Nghiệm thu SX (đạt chuẩn vs hao hụt) -> Thủ kho chọn kho duyệt nhập -> Lịch sử đã nhập kho"""
+        from main import (
+            inspect_and_complete_production_order,
+            ProductionInspectCompleteRequest,
+            receive_finished_goods,
+            FinishedGoodsReceiveRequest,
+            get_received_production_orders,
+            cancel_production_order,
+            ProductionCancelRequest,
+        )
+        po_res = create_production_order(
+            ProductionOrderCreate(product_id=1, target_quantity=100, notes="Test Nghiệm Thu SX")
+        )
+        po_id = po_res["id"]
+
+        # Phải qua bước Kho duyệt NVL -> Quản đốc Bắt đầu sản xuất trước khi Nghiệm thu
+        from main import get_material_requisitions, decide_material_requisition, RequisitionDecisionRequest, start_production_order
+        with DBContext() as db:
+            db.execute("UPDATE materials SET current_stock = current_stock + 5000 WHERE material_id IN (1, 2, 5);")
+        req_nvl = next(r for r in get_material_requisitions()["data"] if r["prod_order_id"] == po_id)
+        decide_material_requisition(req_nvl["req_id"], RequisitionDecisionRequest(action="APPROVE"))
+        start_production_order(po_id)
+
+        # Quản đốc nghiệm thu hoàn thành: 94 đạt chuẩn, 6 lỗi/hao hụt -> 94.0%
+        ins_res = inspect_and_complete_production_order(
+            po_id,
+            ProductionInspectCompleteRequest(good_quantity=94, defect_quantity=6, notes="Mẻ đạt chất lượng cao")
+        )
+        self.assertTrue(ins_res["success"])
+        self.assertEqual(ins_res["yield_rate"], 94.0)
+        self.assertEqual(ins_res["receipt_status"], "CHO_NHAP_KHO")
+
+        # Thủ kho chọn kho lưu trữ và duyệt nhập kho TP
+        rec_res = receive_finished_goods(
+            FinishedGoodsReceiveRequest(order_id=po_id, received_quantity=94, warehouse_id=2, approved_by="kho")
+        )
+        self.assertTrue(rec_res["success"])
+        self.assertIn("warehouse_name", rec_res)
+
+        # Kiểm tra xuất hiện trong Lịch sử lệnh SX đã nhập kho
+        hist = get_received_production_orders()["data"]
+        found = next((h for h in hist if h["order_id"] == po_id), None)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["good_quantity"], 94)
+
+        # Kiểm tra Hủy lệnh SX
+        po_cancel = create_production_order(ProductionOrderCreate(product_id=1, target_quantity=5, notes="Test Hủy"))
+        c_res = cancel_production_order(po_cancel["id"], ProductionCancelRequest(reason="Đổi kế hoạch"))
+        self.assertTrue(c_res["success"])
+
+    def test_v230_return_inspection_split_good_and_defect(self):
+        """Version 2.3.0: Thủ kho kiểm định đổi trả tách hàng đạt chuẩn (nhập lại kho) & hàng lỗi (hao hụt)"""
+        from main import (
+            get_order_returns,
+            inspect_order_return,
+            ReturnInspectRequest,
+            get_warehouse_loss_logs,
+            DBContext,
+        )
+        # Tạo 1 bản ghi order_returns PENDING_INSPECTION
+        with DBContext() as db:
+            ret_id = db.execute("""
+                INSERT INTO order_returns (return_code, customer_id, product_id, quantity_returned, reason, status, inspection_status)
+                VALUES (%s, 1, 1, 10, 'Test tách đổi trả', 'DA_XU_LY', 'PENDING_INSPECTION');
+            """, (f"RET-TEST-{int(__import__('time').time()) % 100000}",))
+
+        ins = inspect_order_return(
+            ret_id,
+            ReturnInspectRequest(good_quantity=7, defect_quantity=3, warehouse_id=2, inspected_by="kho")
+        )
+        self.assertTrue(ins["success"])
+        self.assertEqual(ins["good_quantity"], 7)
+        self.assertEqual(ins["defect_quantity"], 3)
+
+        losses = get_warehouse_loss_logs()["data"]
+        self.assertTrue(any(l["quantity"] == 3 and l["source_type"] == "RETURN_DEFECT" for l in losses))
+
+    def test_v230_dealer_shortage_decision_by_production_manager(self):
+        """Version 2.3.0: Quản đốc duyệt yêu cầu SX bổ sung đại lý -> Hẹn lịch giao & tạo Lệnh SX"""
+        from main import (
+            create_dealer_purchase_request,
+            DealerRequestCreate,
+            get_dealer_shortage_requests,
+            decide_dealer_shortage_request,
+            DealerShortageDecisionRequest,
+        )
+        req = create_dealer_purchase_request(DealerRequestCreate(
+            agent_code="AGENT-001", product_id=1, quantity_requested=500, notes="Đặt bổ sung Tết"
+        ))
+        req_id = req["request_id"]
+
+        shortage_list = get_dealer_shortage_requests()["data"]
+        self.assertTrue(any(r["request_id"] == req_id for r in shortage_list))
+
+        dec = decide_dealer_shortage_request(
+            req_id,
+            DealerShortageDecisionRequest(action="APPROVE", promised_delivery_date="2026-12-15", workshop_id=1)
+        )
+        self.assertTrue(dec["success"])
+        self.assertEqual(dec["status"], "DANG_SAN_XUAT_BO_SUNG")
+        self.assertTrue(dec["production_order_code"].startswith("PO-DLR-"))
+
+    def test_seam1_warehouse_transactions_history(self):
+        """Seam 1 (TDD): Kiểm tra lấy lịch sử xuất nhập kho cho cả Kho NVL & Kho Thành Phẩm không lỗi 500"""
+        from main import get_warehouses, get_warehouse_transactions
+        whs = get_warehouses()["data"]
+        self.assertGreaterEqual(len(whs), 2)
+
+        wh_nvl = next(w for w in whs if w["warehouse_type"] == "KHO_NGUYEN_VAT_LIEU")
+        wh_tp = next(w for w in whs if w["warehouse_type"] == "KHO_THANH_PHAM")
+
+        res_nvl = get_warehouse_transactions(wh_nvl["warehouse_id"])
+        self.assertIn("inbounds", res_nvl)
+        self.assertIn("outbounds", res_nvl)
+        self.assertGreaterEqual(len(res_nvl["inbounds"]), 1)
+
+        res_tp = get_warehouse_transactions(wh_tp["warehouse_id"])
+        self.assertIn("inbounds", res_tp)
+        self.assertIn("outbounds", res_tp)
+        self.assertGreaterEqual(len(res_tp["inbounds"]), 1)
+
+    def test_seam2_no_negative_materials_and_approve_guard(self):
+        """Seam 2 (TDD): Chặn Quản đốc bắt đầu trước khi Kho duyệt NVL, chặn Kho duyệt khi thiếu, không bao giờ âm NVL"""
+        from main import (
+            get_materials,
+            create_production_order,
+            ProductionOrderCreate,
+            start_production_order,
+            get_material_requisitions,
+            decide_material_requisition,
+            RequisitionDecisionRequest,
+        )
+
+        mats = get_materials()["data"]
+        for m in mats:
+            self.assertGreaterEqual(float(m["current_stock"]), 0.0, f"NVL {m['material_name']} không được âm!")
+
+        yen_before = float(next(m for m in mats if m["material_id"] == 1)["current_stock"])
+
+        # Tạo lệnh sản xuất vượt mức tồn kho hiện tại để chắc chắn thiếu NVL
+        excess_qty = max(200000, int(max(float(m["current_stock"] or 0) for m in mats)) + 100000)
+        po_res = create_production_order(
+            ProductionOrderCreate(product_id=1, target_quantity=excess_qty, notes="Test Seam 2 Chặn Âm NVL")
+        )
+        po_id = po_res["id"]
+
+        try:
+            # 1. Quản đốc KHÔNG được phép bấm bắt đầu khi lệnh còn PENDING (Chờ Kho duyệt NVL)
+            with self.assertRaises(HTTPException) as ctx1:
+                start_production_order(po_id)
+            self.assertEqual(ctx1.exception.status_code, 400)
+
+            # 2. Thủ kho KHÔNG được phép duyệt xuất NVL khi kho thiếu -> bị chặn 400
+            reqs = get_material_requisitions()["data"]
+            req = next(r for r in reqs if r["prod_order_id"] == po_id)
+            with self.assertRaises(HTTPException) as ctx2:
+                decide_material_requisition(req["req_id"], RequisitionDecisionRequest(action="APPROVE"))
+            self.assertEqual(ctx2.exception.status_code, 400)
+
+            # 3. Tồn kho Tổ yến không bị thay đổi / âm
+            yen_after = float(next(m for m in get_materials()["data"] if m["material_id"] == 1)["current_stock"])
+            self.assertEqual(yen_after, yen_before)
+        finally:
+            # Dọn dẹp lệnh test sau khi kiểm tra
+            with DBContext() as db:
+                db.execute("DELETE FROM material_requisitions WHERE prod_order_id = %s;", (po_id,))
+                db.execute("DELETE FROM production_orders WHERE order_id = %s;", (po_id,))
+
+    def test_seam3_bom_and_history_versioning(self):
+        """Seam 3 (TDD): BOM và Lịch sử phiên bản BOM phải có dữ liệu cho mọi SP có BOM, không lỗi Decimal"""
+        from main import get_products, get_bom, get_bom_version_history, update_product_bom, BOMUpdatePayload, BOMItemSave
+
+        prods = get_products()["data"]
+        self.assertGreaterEqual(len(prods), 1)
+        for p in prods:
+            bom = get_bom(p["product_id"])["bom"]
+            if bom:
+                hist = get_bom_version_history(p["product_id"])["data"]
+                self.assertGreaterEqual(len(hist), 1, f"Sản phẩm {p['product_name']} có BOM nhưng thiếu lịch sử phiên bản!")
+                self.assertGreaterEqual(len(hist[0]["items"]), 1)
+
+        # Kiểm tra serialize Decimal an toàn + cập nhật BOM tạo phiên bản mới
+        from decimal import Decimal
+        import json as _json
+        with DBContext() as db:
+            # Xóa lịch sử SP #2 nếu có để kiểm tra ensure_v230_schema tự seed bù cho từng SP còn thiếu
+            db.execute("DELETE FROM bom_version_history WHERE product_id = 2;")
+        from main import ensure_v230_schema
+        ensure_v230_schema()
+        hist2 = get_bom_version_history(2)["data"]
+        self.assertGreaterEqual(len(hist2), 1, "ensure_v230_schema phải seed bù lịch sử BOM cho SP #2 kể cả khi bảng không rỗng!")
+
+        # Lưu BOM cũ SP #1 để khôi phục sau test
+        orig_bom = get_bom(1)["bom"]
+        upd = update_product_bom(
+            1,
+            BOMUpdatePayload(items=[
+                BOMItemSave(material_id=it["material_id"], quantity_required=float(it["quantity_required"]), notes="Test Seam 3")
+                for it in orig_bom
+            ])
+        )
+        self.assertTrue(upd["success"])
+        self.assertIn("_v", upd["bom_version"])
+        hist1_after = get_bom_version_history(1)["data"]
+        self.assertGreaterEqual(len(hist1_after), 2)
+        # Dọn snapshot test mới thêm
+        with DBContext() as db:
+            db.execute("DELETE FROM bom_version_history WHERE product_id = 1 AND version_code = %s;", (upd["bom_version"],))
+
+    def test_seam4_six_step_one_way_production_lifecycle(self):
+        """Seam 4 (TDD): Luồng 1 chiều 6 bước: PENDING -> Kho duyệt (MATERIALS_APPROVED) -> Quản đốc Bắt đầu (IN_PROGRESS) -> Nghiệm thu (PENDING_WAREHOUSE_RECEIPT) -> Nhập kho TP (COMPLETED)"""
+        from main import (
+            create_production_order,
+            ProductionOrderCreate,
+            get_production_orders,
+            get_material_requisitions,
+            decide_material_requisition,
+            RequisitionDecisionRequest,
+            start_production_order,
+            inspect_and_complete_production_order,
+            ProductionInspectCompleteRequest,
+            get_pending_finished_goods,
+            receive_finished_goods,
+            FinishedGoodsReceiveRequest,
+            get_received_production_orders,
+            get_warehouses,
+        )
+
+        # Đảm bảo kho NVL đủ cho 20 SP
+        with DBContext() as db:
+            db.execute("UPDATE materials SET current_stock = current_stock + 5000 WHERE material_id IN (1, 2, 5);")
+
+        po_res = create_production_order(
+            ProductionOrderCreate(product_id=1, target_quantity=20, notes="Test Seam 4 6-step")
+        )
+        po_id = po_res["id"]
+
+        # Bước 1: PENDING (không được Start, không được Nghiệm thu)
+        row = next(p for p in get_production_orders()["data"] if p["order_id"] == po_id)
+        self.assertEqual(row["status"], "PENDING")
+        with self.assertRaises(HTTPException):
+            inspect_and_complete_production_order(po_id, ProductionInspectCompleteRequest(good_quantity=18, defect_quantity=2))
+
+        # Bước 2: Kho duyệt NVL -> MATERIALS_APPROVED (vẫn chưa được Nghiệm thu khi chưa Bắt đầu)
+        req = next(r for r in get_material_requisitions()["data"] if r["prod_order_id"] == po_id)
+        dec = decide_material_requisition(req["req_id"], RequisitionDecisionRequest(action="APPROVE"))
+        self.assertTrue(dec["success"])
+        row = next(p for p in get_production_orders()["data"] if p["order_id"] == po_id)
+        self.assertEqual(row["status"], "MATERIALS_APPROVED")
+        with self.assertRaises(HTTPException):
+            inspect_and_complete_production_order(po_id, ProductionInspectCompleteRequest(good_quantity=18, defect_quantity=2))
+
+        # Bước 3: Quản đốc bấm Bắt đầu sản xuất -> IN_PROGRESS
+        st = start_production_order(po_id)
+        self.assertEqual(st["status"], "IN_PROGRESS")
+
+        # Bước 4: Quản đốc Nghiệm thu -> PENDING_WAREHOUSE_RECEIPT (chưa COMPLETED!)
+        ins = inspect_and_complete_production_order(
+            po_id, ProductionInspectCompleteRequest(good_quantity=18, defect_quantity=2, notes="Đạt chuẩn Seam 4")
+        )
+        self.assertEqual(ins["status"], "PENDING_WAREHOUSE_RECEIPT")
+        self.assertEqual(ins["receipt_status"], "CHO_NHAP_KHO")
+        row = next(p for p in get_production_orders()["data"] if p["order_id"] == po_id)
+        self.assertEqual(row["status"], "PENDING_WAREHOUSE_RECEIPT")
+
+        pending_fg = get_pending_finished_goods()["data"]
+        self.assertTrue(any(p["order_id"] == po_id for p in pending_fg))
+
+        # Bước 5: Thủ kho duyệt nhập kho TP -> COMPLETED (DA_NHAP_KHO)
+        whs = get_warehouses()["data"]
+        fg_wh = next((w for w in whs if w["warehouse_type"] == "KHO_THANH_PHAM"), whs[0])
+        rec = receive_finished_goods(
+            FinishedGoodsReceiveRequest(order_id=po_id, received_quantity=18, warehouse_id=fg_wh["warehouse_id"])
+        )
+        self.assertTrue(rec["success"])
+
+        row = next(p for p in get_production_orders()["data"] if p["order_id"] == po_id)
+        self.assertEqual(row["status"], "COMPLETED")
+        self.assertEqual(row["receipt_status"], "DA_NHAP_KHO")
+        self.assertFalse(any(p["order_id"] == po_id for p in get_pending_finished_goods()["data"]))
+        self.assertTrue(any(p["order_id"] == po_id for p in get_received_production_orders()["data"]))
+
+    def test_seam5_distribution_discount_orders_and_debt(self):
+        """Seam 5 (TDD): Chiết khấu riêng từng đại lý, ẩn SP ngừng bán khi tạo đơn, trạng thái đơn 1 chiều, thanh toán 1 phần & báo cáo PP"""
+        from main import (
+            get_customers,
+            update_customer_discount,
+            CustomerDiscountUpdate,
+            get_customer_purchase_history,
+            update_sales_order_status,
+            SalesOrderStatusUpdate,
+            get_distribution_payments,
+            get_distribution_reports,
+            create_sales_order,
+            SalesOrderCreate,
+            SalesOrderItem,
+            settle_customer_debt,
+            CustomerDebtSettleRequest,
+        )
+
+        custs = get_customers()["data"]
+        cid = custs[0]["customer_id"]
+        self.assertIn("discount_rate", custs[0])
+        orig_discount = float(custs[0].get("discount_rate") or 18.0)
+
+        try:
+            # 1. Thiết lập chiết khấu riêng cho đại lý -> 25%
+            res_disc = update_customer_discount(cid, CustomerDiscountUpdate(discount_rate=25.0))
+            self.assertTrue(res_disc["success"])
+
+            # 2. Tạo đơn bán hàng & kiểm tra chuyển trạng thái 1 chiều
+            so_res = create_sales_order(
+                SalesOrderCreate(
+                    customer_id=cid,
+                    items=[SalesOrderItem(product_id=1, quantity=2, unit_price=40000)],
+                    notes="Test Seam 5 1-way order",
+                )
+            )
+            so_id = so_res["sales_order_id"]
+            self.assertTrue(update_sales_order_status(so_id, SalesOrderStatusUpdate(status="CONFIRMED"))["success"])
+            self.assertTrue(update_sales_order_status(so_id, SalesOrderStatusUpdate(status="SHIPPING"))["success"])
+            self.assertTrue(update_sales_order_status(so_id, SalesOrderStatusUpdate(status="DELIVERED"))["success"])
+
+            # Cấm quay ngược từ DELIVERED về NEW
+            with self.assertRaises(HTTPException):
+                update_sales_order_status(so_id, SalesOrderStatusUpdate(status="NEW"))
+
+            # 3. Lịch sử mua hàng đại lý, Thanh toán 1 phần & Lịch sử thanh toán, Báo cáo phân phối
+            hist = get_customer_purchase_history(cid)
+            self.assertTrue(any(o["sales_order_id"] == so_id for o in hist["sales_orders"]))
+
+            settle_res = settle_customer_debt(cid, CustomerDebtSettleRequest(amount=10000, payment_method="BANK_TRANSFER", notes="Thanh toan 1 phan Seam 5"))
+            self.assertTrue(settle_res["success"])
+            pays = get_distribution_payments()["data"]
+            self.assertTrue(any(p["payment_code"] == settle_res["payment_code"] for p in pays))
+
+            rep = get_distribution_reports()
+            self.assertIn("by_dealer", rep)
+            self.assertIn("summary", rep)
+        finally:
+            update_customer_discount(cid, CustomerDiscountUpdate(discount_rate=orig_discount))
+
+    def test_seam6_dealer_portal_discount_catalog_and_invoices(self):
+        """Seam 6 (TDD): Đại lý đặt hàng áp dụng % chiết khấu riêng, chặn SP ngừng bán & xuất danh sách hóa đơn đơn hoàn thành"""
+        from main import (
+            get_customers,
+            update_customer_discount,
+            CustomerDiscountUpdate,
+            update_product_selling_status,
+            ProductSellingStatusUpdate,
+            create_dealer_purchase_request,
+            DealerRequestCreate,
+            agent_confirm_received,
+            get_dealer_invoices,
+        )
+
+        cust = get_customers()["data"][0]
+        cid = cust["customer_id"]
+        orig_disc = float(cust.get("discount_rate") or 18.0)
+
+        try:
+            # 1. Đặt chiết khấu 20% cho đại lý #1 -> tạo yêu cầu nhập SP #1 phải tự tính giá sau CK 20%
+            update_customer_discount(cid, CustomerDiscountUpdate(discount_rate=20.0))
+            with DBContext() as db:
+                sp1 = db.query("SELECT selling_price, is_selling FROM products WHERE product_id = 1;")[0]
+            expected_unit = round(float(sp1["selling_price"]) * 0.80, 0)
+
+            req_res = create_dealer_purchase_request(
+                DealerRequestCreate(customer_id=cid, product_id=1, quantity_requested=5, notes="Test Seam 6 Discount")
+            )
+            self.assertEqual(float(req_res["total_amount"]), expected_unit * 5)
+            req_id = req_res["request_id"]
+
+            # 2. Chặn SP ngừng bán khi đại lý đặt hàng mới
+            update_product_selling_status(2, ProductSellingStatusUpdate(is_selling=False))
+            with self.assertRaises(HTTPException) as ctx_stop:
+                create_dealer_purchase_request(
+                    DealerRequestCreate(customer_id=cid, product_id=2, quantity_requested=3)
+                )
+            self.assertEqual(ctx_stop.exception.status_code, 400)
+
+            # 3. Đại lý xác nhận nhận hàng -> xuất hiện trong Lưu trữ hóa đơn
+            agent_confirm_received(req_id)
+            inv_res = get_dealer_invoices(cid)
+            self.assertTrue(any(inv.get("request_id") == req_id for inv in inv_res["data"]))
+        finally:
+            update_customer_discount(cid, CustomerDiscountUpdate(discount_rate=orig_disc))
+            update_product_selling_status(2, ProductSellingStatusUpdate(is_selling=True))
+
+    def test_dealer_order_empty_delivery_date_and_postgres_safe(self):
+        """TDD: Đặt hàng đại lý gửi expected_delivery_date rỗng ('') hoặc khoảng trắng không được gây lỗi 500 PostgreSQL DATE"""
+        from main import create_dealer_purchase_request, DealerRequestCreate, get_dealer_purchase_requests
+
+        res_empty = create_dealer_purchase_request(
+            DealerRequestCreate(
+                customer_id=1,
+                product_id=1,
+                quantity_requested=3,
+                expected_delivery_date="",
+                notes="Test empty date string",
+            )
+        )
+        self.assertTrue(res_empty["success"])
+        req_id = res_empty["request_id"]
+        row = next(r for r in get_dealer_purchase_requests()["data"] if r["request_id"] == req_id)
+        self.assertIsNone(row["expected_delivery_date"], "expected_delivery_date rỗng phải chuẩn hóa thành None (SQL NULL) để tránh lỗi DATE 500 trên PostgreSQL")
+
+        with DBContext() as db:
+            db.execute("DELETE FROM dealer_purchase_requests WHERE request_id = %s;", (req_id,))
+
+    def test_postgres_schema_width_and_reporting_compatibility(self):
+        """TDD: Kiểm chứng tương thích PostgreSQL cho Nghiệm thu SX (status > 20 ký tự), Báo cáo phân phối & Báo cáo SX tháng"""
+        from main import (
+            create_production_order,
+            ProductionOrderCreate,
+            get_material_requisitions,
+            decide_material_requisition,
+            RequisitionDecisionRequest,
+            start_production_order,
+            inspect_and_complete_production_order,
+            ProductionInspectCompleteRequest,
+            get_distribution_reports,
+            get_production_monthly_summary,
+        )
+
+        # 1. Nghiệm thu SX -> trạng thái PENDING_WAREHOUSE_RECEIPT (25 ký tự) không được lỗi StringDataRightTruncation 500
+        with DBContext() as db:
+            db.execute("UPDATE materials SET current_stock = current_stock + 500 WHERE material_id IN (1, 2, 5);")
+        po = create_production_order(ProductionOrderCreate(product_id=1, target_quantity=5, notes="Test PG VARCHAR"))
+        po_id = po["id"]
+        mr = next(r for r in get_material_requisitions()["data"] if r["prod_order_id"] == po_id)
+        decide_material_requisition(mr["req_id"], RequisitionDecisionRequest(action="APPROVE"))
+        start_production_order(po_id)
+        ins = inspect_and_complete_production_order(
+            po_id, ProductionInspectCompleteRequest(good_quantity=5, defect_quantity=0, notes="Test PG width")
+        )
+        self.assertEqual(ins["status"], "PENDING_WAREHOUSE_RECEIPT")
+
+        # 2. Báo cáo phân phối & Báo cáo SX tháng không được lỗi SQL trên PostgreSQL
+        dist_rep = get_distribution_reports()
+        self.assertIn("monthly_breakdown", dist_rep)
+        prod_rep = get_production_monthly_summary()
+        self.assertIn("data", prod_rep)
+        self.assertGreaterEqual(len(prod_rep["data"]), 1)
+
+        # 3. BI Stock Demand Forecast & Customer Financials phải trả đủ field cho Dashboard UI (không NaN)
+        from main import get_bi_stock_demand_forecast, get_bi_customer_financials
+        sdf = get_bi_stock_demand_forecast()["data"]
+        self.assertGreaterEqual(len(sdf), 1)
+        self.assertIn("projected_demand_30d", sdf[0])
+        self.assertIn("gap_quantity", sdf[0])
+        self.assertIn("alert_level", sdf[0])
+        self.assertIn("unit", sdf[0])
+
+        cf = get_bi_customer_financials()["data"]
+        self.assertGreaterEqual(len(cf), 1)
+        self.assertIn("total_sales", cf[0])
+        self.assertIn("total_cogs", cf[0])
+        self.assertIn("gross_margin_pct", cf[0])
+        self.assertIn("paid_amount", cf[0])
+        self.assertIn("risk_level", cf[0])
 
 
 if __name__ == "__main__":

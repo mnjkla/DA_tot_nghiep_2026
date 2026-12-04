@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { BrowserRouter, Routes, Route, useLocation, Navigate, Link } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, useLocation, useSearchParams, Navigate, Link } from 'react-router-dom'
 import { ShieldAlert, ArrowRight } from 'lucide-react'
 import Sidebar from './components/Sidebar'
 import Header from './components/Header'
@@ -15,6 +15,7 @@ import Customers from './pages/Customers'
 import Storefront from './pages/Storefront'
 import Campaigns from './pages/Campaigns'
 import DealerPortal from './pages/DealerPortal'
+import DistributionPortal from './pages/DistributionPortal'
 import Login from './pages/Login'
 import DevRoleSwitcher from './components/DevRoleSwitcher'
 
@@ -24,16 +25,17 @@ import './index.css'
 export function getHomeRouteForRole(role) {
   switch (role) {
     case 'DAI_LY':
-      return '/dealer-portal'
+      return '/dealer-portal?section=order'
     case 'PRODUCTION_STAFF':
     case 'QUAN_DOC_SAN_XUAT':
-      return '/production'
+      return '/production?section=products_bom'
     case 'WAREHOUSE_MANAGER':
     case 'QUAN_LY_KHO':
+      return '/inventory?section=warehouses_suppliers'
     case 'PROCUREMENT':
-      return '/inventory'
+      return '/inventory?section=materials_io'
     case 'QUAN_LY_PHAN_PHOI':
-      return '/sales'
+      return '/distribution?section=products_pricing'
     case 'GIAM_DOC':
     case 'ADMIN':
     default:
@@ -123,6 +125,10 @@ function LayoutShell({ children, dbEngine, toasts, onDismissToast, currentUser, 
         return 'Quản Lý Kho, Duyệt Xuất NVL 2 Bước & Thu Mua'
       case '/customers':
         return 'Quản Lý Khách Hàng & Hạn Mức Công Nợ'
+      case '/distribution':
+        return 'Quản Lý Kênh Phân Phối, Chính Sách Giá & Công Nợ B2B'
+      case '/dealer-portal':
+        return 'Cổng Đặt Hàng, Theo Dõi Đơn & Công Nợ Đại Lý B2B'
       case '/campaigns':
         return 'Quản Trị Chiến Dịch Flash Sale, Video & Danh Mục Động (CMS)'
       default:
@@ -147,6 +153,11 @@ function LayoutShell({ children, dbEngine, toasts, onDismissToast, currentUser, 
       <Toast toasts={toasts} onDismiss={onDismissToast} />
     </div>
   )
+}
+
+function SectionRouteWrapper({ Component, ...props }) {
+  const [searchParams] = useSearchParams()
+  return <Component {...props} activeSectionProp={searchParams.get('section')} />
 }
 
 export default function App() {
@@ -239,9 +250,9 @@ export default function App() {
             element={
               <RoleGuard
                 currentUser={currentUser}
-                allowedRoles={['ADMIN', 'GIAM_DOC', 'PRODUCTION_STAFF', 'QUAN_DOC_SAN_XUAT', 'WAREHOUSE_MANAGER', 'QUAN_LY_KHO']}
+                allowedRoles={['ADMIN', 'GIAM_DOC', 'PRODUCTION_STAFF', 'QUAN_DOC_SAN_XUAT']}
               >
-                <Production addToast={addToast} currentUser={currentUser} />
+                <SectionRouteWrapper Component={Production} addToast={addToast} currentUser={currentUser} />
               </RoleGuard>
             }
           />
@@ -261,9 +272,9 @@ export default function App() {
             element={
               <RoleGuard
                 currentUser={currentUser}
-                allowedRoles={['ADMIN', 'GIAM_DOC', 'WAREHOUSE_MANAGER', 'QUAN_LY_KHO', 'QUAN_LY_PHAN_PHOI', 'DAI_LY']}
+                allowedRoles={['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI', 'DAI_LY']}
               >
-                <Sales addToast={addToast} />
+                <Sales addToast={addToast} currentUser={currentUser} />
               </RoleGuard>
             }
           />
@@ -274,7 +285,7 @@ export default function App() {
                 currentUser={currentUser}
                 allowedRoles={['ADMIN', 'GIAM_DOC', 'WAREHOUSE_MANAGER', 'QUAN_LY_KHO', 'PROCUREMENT']}
               >
-                <Inventory addToast={addToast} currentUser={currentUser} />
+                <SectionRouteWrapper Component={Inventory} addToast={addToast} currentUser={currentUser} />
               </RoleGuard>
             }
           />
@@ -295,13 +306,24 @@ export default function App() {
             }
           />
           <Route
+            path="/distribution"
+            element={
+              <RoleGuard
+                currentUser={currentUser}
+                allowedRoles={['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI']}
+              >
+                <SectionRouteWrapper Component={DistributionPortal} addToast={addToast} currentUser={currentUser} />
+              </RoleGuard>
+            }
+          />
+          <Route
             path="/dealer-portal"
             element={
               <RoleGuard
                 currentUser={currentUser}
                 allowedRoles={['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI', 'DAI_LY']}
               >
-                <DealerPortal currentUser={currentUser} addToast={addToast} onLogout={handleLogout} />
+                <SectionRouteWrapper Component={DealerPortal} currentUser={currentUser} addToast={addToast} onLogout={handleLogout} />
               </RoleGuard>
             }
           />

@@ -122,7 +122,7 @@ CREATE TABLE production_orders (
     target_quantity INT NOT NULL,
     completed_quantity INT DEFAULT 0,
     defect_quantity INT DEFAULT 0,
-    status VARCHAR(20) DEFAULT 'PENDING',
+    status VARCHAR(40) DEFAULT 'PENDING',
     start_time TIMESTAMP,
     end_time TIMESTAMP,
     notes TEXT,

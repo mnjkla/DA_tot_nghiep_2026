@@ -7,35 +7,59 @@ import {
   AlertTriangle,
   ClipboardList,
   ShieldCheck,
-  Download,
   Factory,
-  Calendar,
   Layers,
-  Sparkles,
-  ArrowRight,
   Eye,
   Edit,
   Phone,
   MapPin,
-  Building,
   User,
   History,
   FileText,
+  Printer,
+  X,
+  XCircle,
+  ShoppingCart,
+  ArrowRight,
+  Package,
 } from 'lucide-react'
 import { api } from '../services/api'
 import SortableHeader, { useTableSort, sortArrayByField } from '../components/SortableHeader'
 
-export default function Production({ addToast, currentUser }) {
-  const [activeTab, setActiveTab] = useState('ORDERS') // 'ORDERS' | 'WORKSHOPS'
+const PROD_SECTION_DEFAULT_TAB = {
+  products_bom: 'products_list',
+  workshops: 'workshops_list',
+  orders: 'current_orders',
+  dealer_requests: 'dealer_shortage_list',
+  reports: 'monthly_report',
+}
+
+export default function Production({ addToast, currentUser, activeSectionProp }) {
+  const urlSec = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('section') : null
+  const initSection = activeSectionProp || urlSec || 'orders'
+
+  const [activeSection, setActiveSection] = useState(initSection)
+  const [activeTab, setActiveTab] = useState(PROD_SECTION_DEFAULT_TAB[initSection] || 'current_orders')
+
+  useEffect(() => {
+    const sec = activeSectionProp || (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('section') : null)
+    if (sec && PROD_SECTION_DEFAULT_TAB[sec]) {
+      setActiveSection(sec)
+      setActiveTab(PROD_SECTION_DEFAULT_TAB[sec])
+    }
+  }, [activeSectionProp])
+
   const [orders, setOrders] = useState([])
   const [products, setProducts] = useState([])
+  const [materials, setMaterials] = useState([])
   const [workshops, setWorkshops] = useState([])
+  const [dealerShortageRequests, setDealerShortageRequests] = useState([])
+  const [monthlySummary, setMonthlySummary] = useState({ data: [], monthly_breakdown: [] })
   const [loading, setLoading] = useState(true)
-  const [showModal, setShowModal] = useState(false)
   const [filter, setFilter] = useState('ALL')
   const { sortConfig: poSort, handleSort: handlePoSort } = useTableSort('order_id', 'desc')
 
-  // Form state Tạo PO mới (QDSX_05)
+  // State Tạo Lệnh SX mới (Sub-tab Tạo lệnh)
   const [selectedProductId, setSelectedProductId] = useState('')
   const [targetQuantity, setTargetQuantity] = useState(100)
   const [selectedWorkshopId, setSelectedWorkshopId] = useState(1)
@@ -45,16 +69,43 @@ export default function Production({ addToast, currentUser }) {
     d.setDate(d.getDate() + 7)
     return d.toISOString().slice(0, 10)
   })
-  const [notes, setNotes] = useState('Lệnh sản xuất đợt 1')
+  const [notes, setNotes] = useState('Lệnh sản xuất kế hoạch')
+  const [previewBom, setPreviewBom] = useState([])
 
-  // Modal Xem Chi Tiết Lệnh Sản Xuất (QDSX_04)
+  // Modal Xem Chi Tiết Lệnh Sản Xuất
   const [showDetailModal, setShowDetailModal] = useState(false)
   const [detailOrder, setDetailOrder] = useState(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
 
-  // State Quản lý Xưởng sản xuất (QDSX_03)
+  // Modal Form Nghiệm Thu Hoàn Thành Lệnh SX & Tạo Lệnh Nhập Kho
+  const [inspectOrder, setInspectOrder] = useState(null)
+  const [inspectForm, setInspectForm] = useState({
+    good_quantity: 0,
+    defect_quantity: 0,
+    notes: '',
+  })
+
+  // State Quản lý Sản phẩm (Thêm/Sửa)
+  const [productModalOpen, setProductModalOpen] = useState(false)
+  const [editingProduct, setEditingProduct] = useState(null)
+  const [productForm, setProductForm] = useState({
+    product_code: '',
+    product_name: '',
+    unit: 'lọ',
+    packaging_spec: 'Thùng 24 đơn vị',
+    cost_price: 20000,
+    selling_price: 45000,
+    health_benefits: '',
+  })
+
+  // State Quản lý Định mức BOM & Lịch sử phiên bản
+  const [bomProductId, setBomProductId] = useState(1)
+  const [bomItems, setBomItems] = useState([])
+  const [bomHistory, setBomHistory] = useState([])
+
+  // State Quản lý Xưởng sản xuất
   const [showWorkshopModal, setShowWorkshopModal] = useState(false)
-  const [editingWorkshop, setEditingWorkshop] = useState(null) // null = create new
+  const [editingWorkshop, setEditingWorkshop] = useState(null)
   const [wsCode, setWsCode] = useState('')
   const [wsName, setWsName] = useState('')
   const [wsType, setWsType] = useState('YEN_SAO')
@@ -64,31 +115,50 @@ export default function Production({ addToast, currentUser }) {
   const [wsCapacity, setWsCapacity] = useState(3000)
   const [wsStatus, setWsStatus] = useState('ACTIVE')
 
-  // Modal Lịch sử Lệnh SX của Phân xưởng
+  // Modal Lịch sử riêng 1 phân xưởng
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   const [historyWorkshop, setHistoryWorkshop] = useState(null)
   const [historyOrders, setHistoryOrders] = useState([])
-  const [loadingHistory, setLoadingHistory] = useState(false)
-  const [monthlySummary, setMonthlySummary] = useState({ data: [], monthly_breakdown: [] })
+
+  // Modal Duyệt Yêu cầu SX bổ sung từ Đại lý
+  const [approvingDealerReq, setApprovingDealerReq] = useState(null)
+  const [dealerApproveForm, setDealerApproveForm] = useState({
+    promised_delivery_date: (() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 5)
+      return d.toISOString().slice(0, 10)
+    })(),
+    workshop_id: 1,
+    notes: '',
+  })
 
   const fetchProductionData = () => {
     setLoading(true)
     Promise.all([
       api.getProductionOrders(),
       api.getProducts(),
+      api.getMaterials ? api.getMaterials().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       api.getWorkshops ? api.getWorkshops().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       api.getProductionMonthlySummary ? api.getProductionMonthlySummary().catch(() => ({ data: [], monthly_breakdown: [] })) : Promise.resolve({ data: [], monthly_breakdown: [] }),
+      api.getDealerShortageRequests ? api.getDealerShortageRequests().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
     ])
-      .then(([ordersRes, prodRes, wsRes, monthRes]) => {
+      .then(([ordersRes, prodRes, matRes, wsRes, monthRes, dsrRes]) => {
         setOrders(ordersRes.data || [])
-        setProducts(prodRes.data || [])
-        setWorkshops(wsRes.data || [])
+        const prods = prodRes.data || []
+        setProducts(prods)
+        setMaterials(matRes.data || [])
+        const wsList = wsRes.data || []
+        setWorkshops(wsList)
         setMonthlySummary(monthRes || { data: [], monthly_breakdown: [] })
-        if (prodRes.data && prodRes.data.length > 0 && !selectedProductId) {
-          setSelectedProductId(prodRes.data[0].product_id)
+        setDealerShortageRequests(dsrRes.data || [])
+        if (prods.length > 0 && !selectedProductId) {
+          setSelectedProductId(prods[0].product_id)
         }
-        if (wsRes.data && wsRes.data.length > 0 && !selectedWorkshopId) {
-          setSelectedWorkshopId(wsRes.data[0].workshop_id)
+        if (prods.length > 0 && !bomProductId) {
+          setBomProductId(prods[0].product_id)
+        }
+        if (wsList.length > 0 && !selectedWorkshopId) {
+          setSelectedWorkshopId(wsList[0].workshop_id)
         }
       })
       .catch((err) => {
@@ -102,6 +172,26 @@ export default function Production({ addToast, currentUser }) {
     fetchProductionData()
   }, [])
 
+  // Tải BOM khi đổi sản phẩm trong form tạo lệnh hoặc tab BOM
+  useEffect(() => {
+    if (selectedProductId && api.getBOM) {
+      api.getBOM(selectedProductId).then((res) => setPreviewBom(res.bom || [])).catch(() => setPreviewBom([]))
+    }
+  }, [selectedProductId])
+
+  useEffect(() => {
+    if (bomProductId && api.getBOM) {
+      Promise.all([
+        api.getBOM(bomProductId).catch(() => ({ bom: [] })),
+        api.getBomHistory ? api.getBomHistory(bomProductId).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+      ]).then(([bRes, hRes]) => {
+        setBomItems((bRes.bom || []).map((x) => ({ material_id: x.material_id, material_name: x.material_name, unit: x.material_unit || x.unit, quantity_required: x.quantity_required, notes: x.notes || '' })))
+        setBomHistory(hRes.data || [])
+      })
+    }
+  }, [bomProductId])
+
+  // Handlers: Lệnh Sản Xuất
   const handleStartOrder = async (orderId) => {
     try {
       const res = await api.startProductionOrder(orderId)
@@ -112,11 +202,37 @@ export default function Production({ addToast, currentUser }) {
     }
   }
 
-  const handleRequestMaterials = async (orderId) => {
+  const handleOpenInspectModal = (order) => {
+    setInspectOrder(order)
+    setInspectForm({
+      good_quantity: order.target_quantity || 100,
+      defect_quantity: 0,
+      notes: `Nghiệm thu hoàn thành lệnh ${order.order_code}`,
+    })
+  }
+
+  const handleConfirmInspectAndCreateReceipt = async (e) => {
+    e.preventDefault()
+    if (!inspectOrder) return
     try {
-      const res = api.requestMaterialsForPO
-        ? await api.requestMaterialsForPO(orderId)
-        : { message: 'Đã lập Phiếu yêu cầu xuất NVL chờ Trưởng kho duyệt!' }
+      const res = await api.inspectAndCompleteProductionOrder(inspectOrder.order_id, {
+        good_quantity: Number(inspectForm.good_quantity),
+        defect_quantity: Number(inspectForm.defect_quantity),
+        notes: inspectForm.notes,
+        inspected_by: currentUser?.username || 'sanxuat',
+      })
+      addToast && addToast(res.message, 'success')
+      setInspectOrder(null)
+      fetchProductionData()
+    } catch (err) {
+      addToast && addToast(err.message, 'error')
+    }
+  }
+
+  const handleCancelOrder = async (orderId) => {
+    if (!window.confirm('Bạn có chắc muốn HỦY lệnh sản xuất này? (NVL đã xuất sẽ được hoàn lại kho nếu có)')) return
+    try {
+      const res = await api.cancelProductionOrder(orderId, { reason: 'Hủy bởi Quản đốc SX', return_materials: true })
       addToast && addToast(res.message, 'success')
       fetchProductionData()
     } catch (err) {
@@ -124,601 +240,916 @@ export default function Production({ addToast, currentUser }) {
     }
   }
 
-  const handleCompleteOrder = async (orderId) => {
+  const handleCreateOrder = async (e) => {
+    e.preventDefault()
+    if (!selectedProductId || targetQuantity <= 0) {
+      addToast && addToast('Vui lòng chọn sản phẩm và số lượng hợp lệ', 'error')
+      return
+    }
     try {
-      const res = await api.completeProductionOrder(orderId)
-      addToast && addToast(`${res.message} (Chờ Thủ kho duyệt nhập kho thành phẩm)`, 'success')
+      const res = await api.createProductionOrder({
+        product_id: Number(selectedProductId),
+        target_quantity: Number(targetQuantity),
+        workshop_id: Number(selectedWorkshopId || 1),
+        start_time: startDate,
+        end_time: endDate,
+        notes,
+        requested_by: currentUser ? `${currentUser.username} (${currentUser.full_name})` : 'sanxuat',
+      })
+      addToast && addToast(res.message, 'success')
       fetchProductionData()
+      setActiveTab('current_orders')
     } catch (err) {
       addToast && addToast(err.message, 'error')
     }
   }
 
-  const handleAutoReorderDefect = async (orderId) => {
-    try {
-      if (!api.autoReorderDefect) return
-      const res = await api.autoReorderDefect(orderId)
-      addToast &&
-        addToast(
-          `${res.message} (Lệnh bù mới: ${res.new_order_code} • SL bù: ${res.reorder_quantity})`,
-          'success'
-        )
-      fetchProductionData()
-    } catch (err) {
-      addToast && addToast(err.message, 'error')
-    }
-  }
-
-  const handleOpenOrderDetail = async (orderId) => {
+  const handleViewDetails = async (orderId) => {
     setShowDetailModal(true)
     setLoadingDetail(true)
     try {
-      if (api.getProductionOrderDetails) {
-        const data = await api.getProductionOrderDetails(orderId)
-        setDetailOrder(data)
-      } else {
-        const found = orders.find((o) => o.order_id === orderId)
-        setDetailOrder(found)
-      }
+      const data = await api.getProductionOrderDetails(orderId)
+      setDetailOrder(data)
     } catch (err) {
-      addToast && addToast(err.message || 'Lỗi nạp chi tiết lệnh sản xuất', 'error')
+      addToast && addToast(err.message, 'error')
+      setShowDetailModal(false)
     } finally {
       setLoadingDetail(false)
     }
   }
 
-  const handleCreateOrder = async (e) => {
+  // Handlers: Sản Phẩm
+  const handleOpenAddProduct = () => {
+    setEditingProduct(null)
+    setProductForm({
+      product_code: `SP${String(products.length + 1).padStart(2, '0')}`,
+      product_name: '',
+      unit: 'lọ',
+      packaging_spec: 'Thùng 24 đơn vị',
+      cost_price: 20000,
+      selling_price: 45000,
+      health_benefits: 'Bồi bổ sức khỏe, tăng cường đề kháng tự nhiên.',
+    })
+    setProductModalOpen(true)
+  }
+
+  const handleOpenEditProduct = (p) => {
+    setEditingProduct(p)
+    setProductForm({
+      product_code: p.product_code || '',
+      product_name: p.product_name || '',
+      unit: p.unit || 'lọ',
+      packaging_spec: p.packaging_spec || p.case_spec || 'Thùng 24 đơn vị',
+      cost_price: p.cost_price || 20000,
+      selling_price: p.selling_price || 45000,
+      health_benefits: p.health_benefits || '',
+    })
+    setProductModalOpen(true)
+  }
+
+  const handleSaveProduct = async (e) => {
     e.preventDefault()
     try {
-      const prod = products.find((p) => p.product_id === Number(selectedProductId))
-      const dateCode = new Date().toLocaleDateString('en-GB').replace(/\//g, '').slice(0, 4) + '26'
-      const bomVer = `BOM_${prod?.product_code || 'SP01'}_${dateCode}_v1`
-
-      const res = await api.createProductionOrder({
-        product_id: Number(selectedProductId),
-        target_quantity: Number(targetQuantity),
-        workshop_id: Number(selectedWorkshopId),
-        start_time: startDate ? `${startDate} 08:00:00` : null,
-        end_time: endDate ? `${endDate} 17:00:00` : null,
-        bom_version: bomVer,
-        notes: notes,
-        requested_by: currentUser ? `${currentUser.username} (${currentUser.full_name})` : 'sanxuat (Quản Đốc SX)',
-      })
-      addToast &&
-        addToast(
-          `${res.message} (Mã PO: ${res.order_code} • Phiên bản BOM: ${res.bom_version || bomVer})`,
-          'success'
-        )
-      setShowModal(false)
+      if (editingProduct) {
+        const res = await api.updateProduct(editingProduct.product_id, productForm)
+        addToast && addToast(res.message, 'success')
+      } else {
+        const res = await api.createProduct(productForm)
+        addToast && addToast(res.message, 'success')
+      }
+      setProductModalOpen(false)
       fetchProductionData()
     } catch (err) {
       addToast && addToast(err.message, 'error')
     }
   }
 
-  // Workshop management handlers (QDSX_03)
-  const handleOpenCreateWorkshop = () => {
-    setEditingWorkshop(null)
-    setWsCode(`WS${String(workshops.length + 1).padStart(2, '0')}`)
-    setWsName('')
-    setWsType('YEN_SAO')
-    setWsLocation('')
-    setWsManager('Lê Văn Sản')
-    setWsPhone('0905123456')
-    setWsCapacity(3000)
-    setWsStatus('ACTIVE')
-    setShowWorkshopModal(true)
+  // Handlers: Định mức BOM
+  const handleAddBomLine = () => {
+    const firstMat = materials[0]
+    if (!firstMat) return
+    setBomItems((prev) => [
+      ...prev,
+      { material_id: firstMat.material_id, material_name: firstMat.material_name, unit: firstMat.unit, quantity_required: 1, notes: '' },
+    ])
   }
 
-  const handleOpenEditWorkshop = (ws) => {
-    setEditingWorkshop(ws)
-    setWsCode(ws.workshop_code)
-    setWsName(ws.workshop_name)
-    setWsType(ws.workshop_type || 'YEN_SAO')
-    setWsLocation(ws.location || '')
-    setWsManager(ws.manager_name || '')
-    setWsPhone(ws.contact_phone || '0905123456')
-    setWsCapacity(ws.capacity_per_day || 2000)
-    setWsStatus(ws.status || 'ACTIVE')
+  const handleSaveBomVersion = async () => {
+    try {
+      const payload = {
+        items: bomItems.map((it) => ({
+          material_id: Number(it.material_id),
+          quantity_required: Number(it.quantity_required),
+          notes: it.notes || '',
+        })),
+      }
+      const res = await api.updateBOM(bomProductId, payload)
+      addToast && addToast(res.message, 'success')
+      if (api.getBomHistory) {
+        const hRes = await api.getBomHistory(bomProductId)
+        setBomHistory(hRes.data || [])
+      }
+    } catch (err) {
+      addToast && addToast(err.message, 'error')
+    }
+  }
+
+  // Handlers: Xưởng
+  const handleOpenWorkshopModal = (ws = null) => {
+    if (ws) {
+      setEditingWorkshop(ws)
+      setWsCode(ws.workshop_code || '')
+      setWsName(ws.workshop_name || '')
+      setWsType(ws.workshop_type || 'YEN_SAO')
+      setWsLocation(ws.location || '')
+      setWsManager(ws.manager_name || '')
+      setWsPhone(ws.contact_phone || '')
+      setWsCapacity(ws.capacity_per_day || 3000)
+      setWsStatus(ws.status || 'ACTIVE')
+    } else {
+      setEditingWorkshop(null)
+      setWsCode(`WS_${String(workshops.length + 1).padStart(2, '0')}`)
+      setWsName('')
+      setWsType('YEN_SAO')
+      setWsLocation('KCN Khánh Hòa')
+      setWsManager('Lê Văn Sản')
+      setWsPhone('0908000111')
+      setWsCapacity(3000)
+      setWsStatus('ACTIVE')
+    }
     setShowWorkshopModal(true)
   }
 
   const handleSaveWorkshop = async (e) => {
     e.preventDefault()
     try {
-      if (editingWorkshop) {
-        await api.updateWorkshop(editingWorkshop.workshop_id, {
-          workshop_name: wsName.trim(),
-          workshop_type: wsType,
-          location: wsLocation.trim(),
-          manager_name: wsManager.trim(),
-          contact_phone: wsPhone.trim(),
-          capacity_per_day: Number(wsCapacity),
-          status: wsStatus,
-        })
-        addToast && addToast(`Đã cập nhật thông tin phân xưởng ${wsName}`, 'success')
-      } else {
-        await api.createWorkshop({
-          workshop_code: wsCode.trim().toUpperCase(),
-          workshop_name: wsName.trim(),
-          workshop_type: wsType,
-          location: wsLocation.trim(),
-          manager_name: wsManager.trim(),
-          contact_phone: wsPhone.trim(),
-          capacity_per_day: Number(wsCapacity),
-        })
-        addToast && addToast(`Tạo thành công phân xưởng mới ${wsName}`, 'success')
+      const payload = {
+        workshop_code: wsCode,
+        workshop_name: wsName,
+        workshop_type: wsType,
+        location: wsLocation,
+        manager_name: wsManager,
+        contact_phone: wsPhone,
+        capacity_per_day: Number(wsCapacity),
+        status: wsStatus,
       }
+      const res = editingWorkshop
+        ? await api.updateWorkshop(editingWorkshop.workshop_id, payload)
+        : await api.createWorkshop(payload)
+      addToast && addToast(res.message, 'success')
       setShowWorkshopModal(false)
       fetchProductionData()
     } catch (err) {
-      addToast && addToast(err.message || 'Lỗi lưu thông tin xưởng', 'error')
+      addToast && addToast(err.message, 'error')
     }
   }
 
-  const handleViewWorkshopHistory = async (ws) => {
+  const handleOpenWorkshopHistory = (ws) => {
     setHistoryWorkshop(ws)
+    setHistoryOrders(orders.filter((o) => o.workshop_id === ws.workshop_id))
     setShowHistoryModal(true)
-    setLoadingHistory(true)
+  }
+
+  // Handlers: Yêu cầu SX bổ sung từ Đại lý
+  const handleDecideDealerReq = async (reqId, action, payload = {}) => {
     try {
-      if (api.getWorkshopHistory) {
-        const res = await api.getWorkshopHistory(ws.workshop_id)
-        setHistoryOrders(res.data || [])
-      } else {
-        const filtered = orders.filter((o) => o.workshop_id === ws.workshop_id)
-        setHistoryOrders(filtered)
+      const res = await api.decideDealerShortageRequest(reqId, { action, ...payload })
+      addToast && addToast(res.message, 'success')
+      setApprovingDealerReq(null)
+      fetchProductionData()
+      if (action === 'APPROVE') {
+        setActiveSection('orders')
+        setActiveTab('current_orders')
       }
     } catch (err) {
-      addToast && addToast(err.message || 'Lỗi tải lịch sử lệnh của xưởng', 'error')
-    } finally {
-      setLoadingHistory(false)
+      addToast && addToast(err.message, 'error')
     }
+  }
+
+  const getStatusBadge = (o) => {
+    if (o.status === 'CANCELLED') return { label: 'Đã hủy', cls: 'badge-rose' }
+    if (o.status === 'PENDING') return { label: 'Chờ duyệt NVL', cls: 'badge-amber' }
+    if (o.status === 'MATERIALS_APPROVED') return { label: 'Đã duyệt NVL', cls: 'badge-blue' }
+    if (o.status === 'IN_PROGRESS') return { label: 'Đang sản xuất', cls: 'badge-blue' }
+    if (o.status === 'PENDING_WAREHOUSE_RECEIPT' || (o.status === 'COMPLETED' && o.receipt_status !== 'DA_NHAP_KHO')) {
+      return { label: 'Chờ nhập kho', cls: 'badge-amber' }
+    }
+    if (o.status === 'COMPLETED') return { label: 'Hoàn thành', cls: 'badge-emerald' }
+    return { label: o.status, cls: 'badge-secondary' }
   }
 
   const filteredOrders = orders.filter((o) => {
     if (filter === 'ALL') return true
+    if (filter === 'PENDING_WAREHOUSE_RECEIPT') {
+      return o.status === 'PENDING_WAREHOUSE_RECEIPT' || (o.status === 'COMPLETED' && o.receipt_status !== 'DA_NHAP_KHO')
+    }
+    if (filter === 'COMPLETED') {
+      return o.status === 'COMPLETED' && o.receipt_status === 'DA_NHAP_KHO'
+    }
     return o.status === filter
   })
 
+  const completedOrdersHistory = orders.filter((o) => o.status === 'COMPLETED')
+  const isAdminOrExec = currentUser?.role === 'ADMIN' || currentUser?.role === 'GIAM_DOC'
+
+  const switchSection = (sec) => {
+    setActiveSection(sec)
+    setActiveTab(PROD_SECTION_DEFAULT_TAB[sec] || 'current_orders')
+  }
+
   return (
     <div>
-      {/* Tab Switcher: Lệnh Sản Xuất vs Quản Lý Phân Xưởng */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 20,
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-          paddingBottom: 12,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('ORDERS')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 18px',
-              borderRadius: 10,
-              fontSize: '0.88rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-              background: activeTab === 'ORDERS' ? 'rgba(16, 185, 129, 0.18)' : 'transparent',
-              color: activeTab === 'ORDERS' ? '#10b981' : '#94a3b8',
-              border: activeTab === 'ORDERS' ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid transparent',
-              transition: 'all 0.2s',
-            }}
-          >
-            <Factory size={17} />
-            <span>Lệnh Sản Xuất & Bù Hao Hụt (PO)</span>
-            <span
-              style={{
-                fontSize: '0.72rem',
-                background: 'rgba(16, 185, 129, 0.25)',
-                padding: '2px 7px',
-                borderRadius: 10,
-                color: '#34d399',
-              }}
+      {/* Thanh chuyển 5 mục chính cho Admin / Giám đốc */}
+      {isAdminOrExec && (
+        <div className="card" style={{ marginBottom: 16, padding: '12px 16px', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 700, marginRight: 6 }}>CHỌN PHÂN HỆ SẢN XUẤT:</span>
+          {[
+            { id: 'products_bom', label: '1. Sản phẩm & BOM' },
+            { id: 'workshops', label: '2. Xưởng Sản Xuất' },
+            { id: 'orders', label: '3. Tạo Lệnh & Các Lệnh SX' },
+            { id: 'dealer_requests', label: '4. Yêu Cầu SX Đại Lý' },
+            { id: 'reports', label: '5. Báo Cáo Sản Lượng' },
+          ].map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`btn ${activeSection === s.id ? 'btn-primary' : 'btn-secondary'}`}
+              style={{ fontSize: '0.8rem', padding: '6px 12px' }}
+              onClick={() => switchSection(s.id)}
             >
-              {orders.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('WORKSHOPS')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 18px',
-              borderRadius: 10,
-              fontSize: '0.88rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-              background: activeTab === 'WORKSHOPS' ? 'rgba(56, 189, 248, 0.18)' : 'transparent',
-              color: activeTab === 'WORKSHOPS' ? '#38bdf8' : '#94a3b8',
-              border: activeTab === 'WORKSHOPS' ? '1px solid rgba(56, 189, 248, 0.4)' : '1px solid transparent',
-              transition: 'all 0.2s',
-            }}
-          >
-            <Building size={17} />
-            <span>Quản Lý Phân Xưởng Sản Xuất (QDSX_03)</span>
-            <span
-              style={{
-                fontSize: '0.72rem',
-                background: 'rgba(56, 189, 248, 0.25)',
-                padding: '2px 7px',
-                borderRadius: 10,
-                color: '#7dd3fc',
-              }}
-            >
-              {workshops.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('MONTHLY_SUMMARY')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 18px',
-              borderRadius: 10,
-              fontSize: '0.88rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-              background: activeTab === 'MONTHLY_SUMMARY' ? 'rgba(168, 85, 247, 0.18)' : 'transparent',
-              color: activeTab === 'MONTHLY_SUMMARY' ? '#c084fc' : '#94a3b8',
-              border: activeTab === 'MONTHLY_SUMMARY' ? '1px solid rgba(168, 85, 247, 0.4)' : '1px solid transparent',
-              transition: 'all 0.2s',
-            }}
-          >
-            <Calendar size={17} />
-            <span>Tổng Kết Sản Lượng Theo Tháng (QDSX_09)</span>
-          </button>
+              {s.label}
+            </button>
+          ))}
         </div>
+      )}
 
-        {activeTab === 'ORDERS' ? (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setShowModal(true)}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
-            <Plus size={16} />
-            <span>Lập Lệnh Sản Xuất Mới (Có Mốc Thời Gian)</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={handleOpenCreateWorkshop}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#0284c7' }}
-          >
-            <Plus size={16} />
-            <span>Đăng Ký Phân Xưởng Mới</span>
-          </button>
-        )}
-      </div>
-
-      {/* ========================================================= */}
-      {/* TAB 1: DANH SÁCH LỆNH SẢN XUẤT (PO)                       */}
-      {/* ========================================================= */}
-      {activeTab === 'ORDERS' && (
+      {/* ===================================================================== */}
+      {/* MỤC 1: SẢN PHẨM & ĐỊNH MỨC BOM                                        */}
+      {/* ===================================================================== */}
+      {activeSection === 'products_bom' && (
         <>
-          {/* Filter Bar */}
-          <div className="filter-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {[
-                { id: 'ALL', label: 'Tất cả lệnh' },
-                { id: 'PENDING', label: 'Chờ sản xuất' },
-                { id: 'IN_PROGRESS', label: 'Đang sản xuất' },
-                { id: 'HOAN_THANH', label: 'Đã hoàn thành' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`btn ${filter === f.id ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{ fontSize: '0.8rem', padding: '6px 14px' }}
-                  onClick={() => setFilter(f.id)}
-                >
-                  {f.label}
-                </button>
-              ))}
+          <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className={`btn ${activeTab === 'products_list' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setActiveTab('products_list')}
+              >
+                <Package size={16} />
+                <span>Danh Mục Sản Phẩm ({products.length})</span>
+              </button>
+              <button
+                type="button"
+                className={`btn ${activeTab === 'bom_specs' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setActiveTab('bom_specs')}
+              >
+                <Layers size={16} />
+                <span>Định Mức BOM & Lịch Sử Phiên Bản</span>
+              </button>
             </div>
-
-            <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-              Hiển thị: <strong>{filteredOrders.length}</strong> lệnh sản xuất
-            </div>
+            {activeTab === 'products_list' && (
+              <button type="button" className="btn btn-primary" onClick={handleOpenAddProduct}>
+                <Plus size={16} />
+                <span>Thêm Mới Sản Phẩm</span>
+              </button>
+            )}
           </div>
 
-          {/* Orders Table */}
-          <div className="card">
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <SortableHeader label="Mã Lệnh" field="order_code" sortConfig={poSort} onSort={handlePoSort} />
-                    <SortableHeader label="Sản Phẩm" field="product_name" sortConfig={poSort} onSort={handlePoSort} />
-                    <th>Phân Xưởng Phụ Trách</th>
-                    <th>Thời Hạn (Bắt đầu → Hạn chót)</th>
-                    <SortableHeader label="Số Lượng KH" field="target_quantity" sortConfig={poSort} onSort={handlePoSort} />
-                    <th>Số Lượng Hoàn Thành</th>
-                    <th>Tỷ Lệ Lỗi</th>
-                    <SortableHeader label="Trạng Thái SX" field="status" sortConfig={poSort} onSort={handlePoSort} />
-                    <th>Phiếu Xuất NVL (2 Bước)</th>
-                    <th style={{ textAlign: 'center' }}>Thao Tác</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loading ? (
+          {activeTab === 'products_list' && (
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h3 className="card-title">Danh Mục Sản Phẩm Sản Xuất</h3>
+                  <p className="card-subtitle">Quản lý thông số kỹ thuật, quy cách đóng gói, giá vốn dự kiến và giá bán tiêu chuẩn</p>
+                </div>
+              </div>
+              <div className="data-table-wrapper">
+                <table className="data-table">
+                  <thead>
                     <tr>
-                      <td colSpan="10" style={{ textAlign: 'center', color: '#94a3b8', padding: '28px 0' }}>
-                        Đang tải danh sách lệnh sản xuất...
-                      </td>
+                      <th>Mã SP</th>
+                      <th>Tên Sản Phẩm</th>
+                      <th>ĐVT</th>
+                      <th>Quy Cách Đóng Gói</th>
+                      <th>Giá Vốn Dự Kiến</th>
+                      <th>Giá Bán Tiêu Chuẩn</th>
+                      <th>Thao Tác</th>
                     </tr>
-                  ) : filteredOrders.length === 0 ? (
-                    <tr>
-                      <td colSpan="10" style={{ textAlign: 'center', color: '#94a3b8', padding: '28px 0' }}>
-                        Không có lệnh sản xuất nào phù hợp bộ lọc.
-                      </td>
-                    </tr>
-                  ) : (
-                    sortArrayByField(filteredOrders, poSort.field, poSort.direction).map((order) => {
-                      const isPending = order.status === 'PENDING'
-                      const isInProgress = order.status === 'IN_PROGRESS'
-                      const isCompleted = order.status === 'HOAN_THANH' || order.status === 'COMPLETED'
-                      const isCancelled = order.status === 'CANCELLED'
-                      const defectRate = Number(order.defect_rate || 0)
-                      const isHighDefect = defectRate > 10.0
+                  </thead>
+                  <tbody>
+                    {products.map((p) => (
+                      <tr key={p.product_id}>
+                        <td style={{ fontWeight: 700, color: '#38bdf8' }}>{p.product_code}</td>
+                        <td style={{ fontWeight: 700 }}>{p.product_name}</td>
+                        <td>{p.unit}</td>
+                        <td>{p.case_spec || p.packaging_spec || '—'}</td>
+                        <td style={{ color: '#94a3b8' }}>{Number(p.cost_price || 0).toLocaleString('vi-VN')} ₫</td>
+                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(p.selling_price || 0).toLocaleString('vi-VN')} ₫</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button type="button" className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.76rem' }} onClick={() => handleOpenEditProduct(p)}>
+                              <Edit size={13} /> Sửa
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '4px 10px', fontSize: '0.76rem' }}
+                              onClick={() => {
+                                setBomProductId(p.product_id)
+                                setActiveTab('bom_specs')
+                              }}
+                            >
+                              <Layers size={13} /> Xem BOM
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
-                      return (
-                        <tr key={order.order_id}>
-                          <td>
-                            <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>
-                              {order.order_code}
-                            </strong>
-                            {order.bom_version && (
-                              <div style={{ fontSize: '0.68rem', color: '#94a3b8', fontFamily: 'monospace', marginTop: 2 }}>
-                                {order.bom_version}
-                              </div>
-                            )}
-                          </td>
-                          <td>
-                            <div style={{ fontWeight: 600, color: '#f8fafc' }}>{order.product_name}</div>
-                            <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                              Mã SP: {order.product_code}
-                            </div>
-                          </td>
-                          <td>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.8rem', color: '#cbd5e1' }}>
-                              <Building size={14} color="#38bdf8" />
-                              {order.workshop_name || 'Xưởng 1 (Khánh Hòa)'}
-                            </span>
-                            {order.contact_phone && (
-                              <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: 2 }}>
-                                ĐT: {order.contact_phone}
-                              </div>
-                            )}
-                          </td>
-                          <td>
-                            <div style={{ fontSize: '0.78rem', color: '#cbd5e1' }}>
-                              {order.start_time ? order.start_time.slice(0, 10) : 'Hôm nay'}
-                            </div>
-                            <div style={{ fontSize: '0.72rem', color: '#f59e0b', marginTop: 2 }}>
-                              Hạn: {order.end_time ? order.end_time.slice(0, 10) : 'Chưa định hạn'}
-                            </div>
-                          </td>
-                          <td style={{ fontWeight: 700 }}>
-                            {Number(order.target_quantity).toLocaleString('vi-VN')} {order.unit}
-                          </td>
-                          <td>
-                            <strong style={{ color: isCompleted ? '#10b981' : '#94a3b8' }}>
-                              {Number(order.completed_quantity || 0).toLocaleString('vi-VN')}
-                            </strong>
-                          </td>
-                          <td>
-                            {defectRate > 0 ? (
-                              <span
-                                style={{
-                                  fontSize: '0.78rem',
-                                  fontWeight: 700,
-                                  color: isHighDefect ? '#f43f5e' : '#e2e8f0',
-                                  background: isHighDefect ? 'rgba(244, 63, 94, 0.15)' : 'transparent',
-                                  padding: isHighDefect ? '2px 6px' : '0',
-                                  borderRadius: 4,
-                                }}
-                              >
-                                {defectRate.toFixed(1)}%
-                              </span>
-                            ) : (
-                              <span style={{ color: '#64748b', fontSize: '0.78rem' }}>0%</span>
-                            )}
-                          </td>
-                          <td>
-                            {isPending && <span className="badge badge-warning">Chờ duyệt</span>}
-                            {isInProgress && <span className="badge badge-info">Đang sản xuất</span>}
-                            {isCompleted && <span className="badge badge-success">Đã hoàn thành</span>}
-                            {isCancelled && <span className="badge badge-danger">Đã hủy</span>}
-                          </td>
-                          <td>
-                            {order.requisition_status === 'APPROVED' ? (
-                              <span style={{ fontSize: '0.75rem', color: '#10b981', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <ShieldCheck size={14} /> Đã xuất kho NVL
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: '0.75rem', color: '#f59e0b', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <Clock size={14} /> Chờ Trưởng kho duyệt
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: 6, justifyContent: 'center', alignItems: 'center' }}>
-                              {/* Nút Xem Chi Tiết Lệnh (QDSX_04) */}
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                style={{ padding: '4px 8px', fontSize: '0.75rem' }}
-                                onClick={() => handleOpenOrderDetail(order.order_id)}
-                                title="Xem chi tiết lệnh, định mức BOM & NVL"
-                              >
-                                <Eye size={14} />
-                              </button>
+          {activeTab === 'bom_specs' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 20 }}>
+              <div className="card">
+                <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                  <div>
+                    <h3 className="card-title">Thiết Lập & Cập Nhật Định Mức NVL (BOM)</h3>
+                    <p className="card-subtitle">Lưu phiên bản mới tự động (ddmmyy_vX) để bảo toàn định mức lịch sử cũ</p>
+                  </div>
+                  <select className="form-select" style={{ width: 'auto' }} value={bomProductId} onChange={(e) => setBomProductId(Number(e.target.value))}>
+                    {products.map((p) => (
+                      <option key={p.product_id} value={p.product_id}>{p.product_name}</option>
+                    ))}
+                  </select>
+                </div>
 
-                              {isPending && (
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-                                  onClick={() => handleStartOrder(order.order_id)}
-                                >
-                                  Bắt đầu (Xuất NVL)
-                                </button>
-                              )}
-
-                              {isInProgress && (
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  style={{ padding: '4px 10px', fontSize: '0.75rem', background: '#10b981' }}
-                                  onClick={() => handleCompleteOrder(order.order_id)}
-                                >
-                                  Hoàn Thành
-                                </button>
-                              )}
-
-                              {isCompleted && isHighDefect && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary"
-                                  style={{
-                                    padding: '4px 8px',
-                                    fontSize: '0.72rem',
-                                    color: '#f43f5e',
-                                    borderColor: 'rgba(244, 63, 94, 0.4)',
-                                  }}
-                                  onClick={() => handleAutoReorderDefect(order.order_id)}
-                                  title="Hao hụt cao vượt định mức: Tự động lập lệnh sản xuất bù"
-                                >
-                                  Tạo Lệnh Bù
-                                </button>
-                              )}
-                            </div>
+                <div className="data-table-wrapper" style={{ marginBottom: 14 }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Nguyên Vật Liệu</th>
+                        <th>Định Mức / 1 SP</th>
+                        <th>ĐVT</th>
+                        <th>Xóa</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bomItems.map((it, idx) => (
+                        <tr key={idx}>
+                          <td>
+                            <select
+                              className="form-select"
+                              value={it.material_id}
+                              onChange={(e) => {
+                                const m = materials.find((x) => x.material_id === Number(e.target.value))
+                                const copy = [...bomItems]
+                                copy[idx] = { ...copy[idx], material_id: Number(e.target.value), material_name: m?.material_name, unit: m?.unit }
+                                setBomItems(copy)
+                              }}
+                            >
+                              {materials.map((m) => (
+                                <option key={m.material_id} value={m.material_id}>{m.material_name}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              className="form-input"
+                              value={it.quantity_required}
+                              onChange={(e) => {
+                                const copy = [...bomItems]
+                                copy[idx] = { ...copy[idx], quantity_required: Number(e.target.value) }
+                                setBomItems(copy)
+                              }}
+                            />
+                          </td>
+                          <td>{it.unit}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ color: '#f43f5e', padding: '4px 8px' }}
+                              onClick={() => setBomItems((prev) => prev.filter((_, i) => i !== idx))}
+                            >
+                              <X size={14} />
+                            </button>
                           </td>
                         </tr>
-                      )
-                    })
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                  <button type="button" className="btn btn-secondary" onClick={handleAddBomLine}>
+                    <Plus size={15} /> Thêm Nguyên Vật Liệu
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={handleSaveBomVersion}>
+                    <CheckCircle size={15} /> Lưu Định Mức & Sinh Phiên Bản Mới
+                  </button>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <h3 className="card-title">Lịch Sử Phiên Bản Định Mức BOM</h3>
+                    <p className="card-subtitle">Lưu vết các phiên bản ddmmyy_id phục vụ đối soát chi phí sản xuất cũ</p>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {bomHistory.length === 0 ? (
+                    <div style={{ padding: 20, textAlign: 'center', color: '#94a3b8' }}>Chưa có lịch sử phiên bản BOM.</div>
+                  ) : (
+                    bomHistory.map((h) => (
+                      <div key={h.history_id} style={{ padding: 12, borderRadius: 10, background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-subtle)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                          <span className="badge badge-blue">Phiên bản: {h.version_code}</span>
+                          <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{String(h.created_at || '').slice(0, 16)}</span>
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
+                          {(h.items || []).map((it, i) => (
+                            <div key={i}>• {it.material_name}: <strong>{it.quantity_required}</strong> {it.unit}</div>
+                          ))}
+                        </div>
+                      </div>
+                    ))
                   )}
-                </tbody>
-              </table>
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </>
       )}
 
-      {/* ========================================================= */}
-      {/* TAB 2: QUẢN LÝ CÁC PHÂN XƯỞNG SẢN XUẤT (QDSX_03)           */}
-      {/* ========================================================= */}
-      {activeTab === 'WORKSHOPS' && (
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
-            <div>
-              <h4 style={{ fontSize: '1rem', fontWeight: 800, margin: 0, color: '#f8fafc' }}>
-                Danh Sách Các Phân Xưởng Sản Xuất
-              </h4>
-              <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: '4px 0 0' }}>
-                Quản lý các cơ sở sản xuất, người đại diện xưởng, số điện thoại liên hệ và lịch sử các lệnh sản xuất (QDSX_03)
-              </p>
+      {/* ===================================================================== */}
+      {/* MỤC 2: XƯỞNG SẢN XUẤT (Danh sách xưởng & Lịch sử sản xuất)            */}
+      {/* ===================================================================== */}
+      {activeSection === 'workshops' && (
+        <>
+          <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className={`btn ${activeTab === 'workshops_list' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setActiveTab('workshops_list')}
+              >
+                <Factory size={16} />
+                <span>Danh Sách Xưởng ({workshops.length})</span>
+              </button>
+              <button
+                type="button"
+                className={`btn ${activeTab === 'workshop_history' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setActiveTab('workshop_history')}
+              >
+                <History size={16} />
+                <span>Lịch Sử Sản Xuất Theo Xưởng ({completedOrdersHistory.length})</span>
+              </button>
+            </div>
+            {activeTab === 'workshops_list' && (
+              <button type="button" className="btn btn-primary" onClick={() => handleOpenWorkshopModal()}>
+                <Plus size={16} />
+                <span>Thêm Phân Xưởng Mới</span>
+              </button>
+            )}
+          </div>
+
+          {activeTab === 'workshops_list' && (
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h3 className="card-title">Danh Sách Phân Xưởng Sản Xuất</h3>
+                  <p className="card-subtitle">Quản lý ID xưởng, người đại diện, liên hệ và công suất thiết kế (không bao gồm chấm công công nhân)</p>
+                </div>
+              </div>
+              <div className="data-table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>ID Xưởng</th>
+                      <th>Tên Phân Xưởng</th>
+                      <th>Người Đại Diện</th>
+                      <th>Liên Hệ & Địa Điểm</th>
+                      <th>Năng Suất / Ngày</th>
+                      <th>Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {workshops.map((w) => (
+                      <tr key={w.workshop_id}>
+                        <td style={{ fontWeight: 700, color: '#38bdf8' }}>{w.workshop_code}</td>
+                        <td style={{ fontWeight: 700 }}>{w.workshop_name}</td>
+                        <td><User size={13} style={{ marginRight: 4 }} />{w.manager_name}</td>
+                        <td style={{ fontSize: '0.8rem' }}>
+                          <div><Phone size={12} style={{ marginRight: 4 }} />{w.contact_phone}</div>
+                          <div style={{ color: '#94a3b8' }}><MapPin size={12} style={{ marginRight: 4 }} />{w.location}</div>
+                        </td>
+                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(w.capacity_per_day || 0).toLocaleString('vi-VN')} SP</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button type="button" className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.76rem' }} onClick={() => handleOpenWorkshopModal(w)}>
+                              <Edit size={13} /> Sửa
+                            </button>
+                            <button type="button" className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.76rem' }} onClick={() => handleOpenWorkshopHistory(w)}>
+                              <History size={13} /> Lịch sử
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'workshop_history' && (
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h3 className="card-title">Lịch Sử Lệnh Sản Xuất Đã Hoàn Thành Theo Xưởng</h3>
+                  <p className="card-subtitle">Tổng hợp thành phẩm đạt chuẩn, tỷ lệ hao hụt và kho tiếp nhận sau mỗi mẻ sản xuất</p>
+                </div>
+              </div>
+              <div className="data-table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Mã Lệnh</th>
+                      <th>Phân Xưởng SX</th>
+                      <th>Sản Phẩm</th>
+                      <th>SL Đạt Chuẩn / KH</th>
+                      <th>Tỷ Lệ Đạt Chuẩn</th>
+                      <th>Nhập Kho TP</th>
+                      <th>Chi Tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {completedOrdersHistory.map((o) => (
+                      <tr key={o.order_id}>
+                        <td style={{ fontWeight: 700, color: '#38bdf8' }}>{o.order_code}</td>
+                        <td>{o.workshop_name || 'Xưởng chính'}</td>
+                        <td style={{ fontWeight: 600 }}>{o.product_name}</td>
+                        <td style={{ fontWeight: 700, color: '#10b981' }}>
+                          {Number(o.good_quantity || o.completed_quantity || o.target_quantity).toLocaleString('vi-VN')} / {Number(o.target_quantity).toLocaleString('vi-VN')} {o.unit}
+                        </td>
+                        <td><span className="badge badge-emerald">{o.yield_rate ? `${o.yield_rate}%` : '100%'}</span></td>
+                        <td>
+                          {o.receipt_status === 'DA_NHAP_KHO' ? (
+                            <span className="badge badge-emerald">Đã nhập ({o.warehouse_name || 'Kho TP'})</span>
+                          ) : (
+                            <span className="badge badge-amber">Chờ duyệt nhập kho</span>
+                          )}
+                        </td>
+                        <td>
+                          <button type="button" className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.76rem' }} onClick={() => handleViewDetails(o.order_id)}>
+                            <Eye size={13} /> Xem
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MỤC 3: TẠO LỆNH SẢN XUẤT & CÁC LỆNH HIỆN TẠI                          */}
+      {/* ===================================================================== */}
+      {activeSection === 'orders' && (
+        <>
+          <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className={`btn ${activeTab === 'current_orders' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setActiveTab('current_orders')}
+              >
+                <ClipboardList size={16} />
+                <span>Các Lệnh Hiện Tại ({orders.length})</span>
+              </button>
+              <button
+                type="button"
+                className={`btn ${activeTab === 'create_order' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setActiveTab('create_order')}
+              >
+                <Plus size={16} />
+                <span>Tạo Lệnh Sản Xuất Mới</span>
+              </button>
             </div>
           </div>
 
-          <div className="table-responsive">
+          {activeTab === 'create_order' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <h3 className="card-title">Đăng Ký Lệnh Sản Xuất Mới</h3>
+                    <p className="card-subtitle">Sau khi tạo lệnh, hệ thống tự động gửi Phiếu Yêu Cầu Xuất NVL sang Quản Lý Kho</p>
+                  </div>
+                </div>
+                <form onSubmit={handleCreateOrder} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  <div className="form-group">
+                    <label className="form-label">Sản Phẩm Sản Xuất</label>
+                    <select className="form-select" value={selectedProductId} onChange={(e) => setSelectedProductId(e.target.value)} required>
+                      {products.map((p) => (
+                        <option key={p.product_id} value={p.product_id}>
+                          {p.product_name} ({p.product_code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div className="form-group">
+                      <label className="form-label">Phân Xưởng Phụ Trách</label>
+                      <select className="form-select" value={selectedWorkshopId} onChange={(e) => setSelectedWorkshopId(e.target.value)}>
+                        {workshops.map((w) => (
+                          <option key={w.workshop_id} value={w.workshop_id}>{w.workshop_name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Số Lượng Kế Hoạch</label>
+                      <input type="number" className="form-input" value={targetQuantity} onChange={(e) => setTargetQuantity(e.target.value)} min="1" required />
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div className="form-group">
+                      <label className="form-label">Ngày Bắt Đầu</label>
+                      <input type="date" className="form-input" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Hạn Hoàn Thành (Deadline)</label>
+                      <input type="date" className="form-input" value={endDate} onChange={(e) => setEndDate(e.target.value)} required />
+                    </div>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Ghi Chú Kế Hoạch</label>
+                    <input className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} />
+                  </div>
+                  <button type="submit" className="btn btn-primary" style={{ padding: 12, justifyContent: 'center' }}>
+                    <Plus size={16} />
+                    <span>Tạo Lệnh & Gửi Yêu Cầu Xuất NVL Đến Kho</span>
+                  </button>
+                </form>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <h3 className="card-title">Dự Toán Nguyên Vật Liệu Theo Định Mức BOM</h3>
+                    <p className="card-subtitle">Tổng lượng NVL dự kiến cần xuất kho cho {Number(targetQuantity || 0).toLocaleString('vi-VN')} đơn vị thành phẩm</p>
+                  </div>
+                </div>
+                <div className="data-table-wrapper">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Nguyên Vật Liệu</th>
+                        <th>Định Mức/SP</th>
+                        <th>Tổng Cần Dùng</th>
+                        <th>Tồn Kho Hiện Tại</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewBom.map((b) => {
+                        const need = roundVal(b.quantity_required * Number(targetQuantity || 0))
+                        const ok = Number(b.current_stock) >= need
+                        return (
+                          <tr key={b.material_id}>
+                            <td style={{ fontWeight: 600 }}>{b.material_name}</td>
+                            <td>{b.quantity_required} {b.material_unit || b.unit}</td>
+                            <td style={{ fontWeight: 700, color: '#fbbf24' }}>{need.toLocaleString('vi-VN')} {b.material_unit || b.unit}</td>
+                            <td style={{ fontWeight: 700, color: ok ? '#10b981' : '#f43f5e' }}>
+                              {Number(b.current_stock).toLocaleString('vi-VN')} {b.material_unit || b.unit}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'current_orders' && (
+            <div className="card">
+              <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <h3 className="card-title">Theo Dõi Các Lệnh Sản Xuất Hiện Tại</h3>
+                  <p className="card-subtitle">Luồng trạng thái 1 chiều: Chờ duyệt NVL → Đã duyệt NVL → Đang sản xuất → Nghiệm thu → Chờ nhập kho → Hoàn thành</p>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {[
+                    { id: 'ALL', label: 'Tất cả' },
+                    { id: 'PENDING', label: 'Chờ duyệt NVL' },
+                    { id: 'MATERIALS_APPROVED', label: 'Đã duyệt NVL' },
+                    { id: 'IN_PROGRESS', label: 'Đang sản xuất' },
+                    { id: 'PENDING_WAREHOUSE_RECEIPT', label: 'Chờ nhập kho' },
+                    { id: 'COMPLETED', label: 'Hoàn thành' },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`btn ${filter === f.id ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ padding: '5px 10px', fontSize: '0.76rem' }}
+                      onClick={() => setFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="data-table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <SortableHeader label="Mã Lệnh" field="order_code" sortConfig={poSort} onSort={handlePoSort} />
+                      <th>Sản Phẩm & BOM</th>
+                      <th>Phân Xưởng & Thời Hạn</th>
+                      <th>Số Lượng KH / Đạt Chuẩn</th>
+                      <th>Trạng Thái SX</th>
+                      <th>Cấp NVL (2 Bước)</th>
+                      <th>Hành Động</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loading ? (
+                      <tr><td colSpan="7" style={{ textAlign: 'center', padding: 24 }}>Đang tải dữ liệu lệnh sản xuất...</td></tr>
+                    ) : (
+                      sortArrayByField(filteredOrders, poSort.field, poSort.order).map((o) => {
+                        const st = getStatusBadge(o)
+                        return (
+                          <tr key={o.order_id}>
+                            <td style={{ fontWeight: 700, color: '#38bdf8' }}>{o.order_code}</td>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{o.product_name}</div>
+                              <div style={{ fontSize: '0.74rem', color: '#94a3b8' }}>{o.bom_version || 'BOM chuẩn'}</div>
+                            </td>
+                            <td style={{ fontSize: '0.8rem' }}>
+                              <div>{o.workshop_name || 'Xưởng chính'}</div>
+                              <div style={{ color: '#fbbf24' }}>Hạn: {String(o.end_time || '—').slice(0, 10)}</div>
+                            </td>
+                            <td>
+                              <div style={{ fontWeight: 700 }}>{Number(o.target_quantity).toLocaleString('vi-VN')} {o.unit}</div>
+                              {(o.status === 'COMPLETED' || o.status === 'PENDING_WAREHOUSE_RECEIPT') && (
+                                <div style={{ fontSize: '0.75rem', color: '#10b981' }}>
+                                  Đạt chuẩn: {Number(o.good_quantity || o.completed_quantity || o.target_quantity).toLocaleString('vi-VN')} ({o.yield_rate || 100}%)
+                                </div>
+                              )}
+                            </td>
+                            <td><span className={`badge ${st.cls}`}>{st.label}</span></td>
+                            <td>
+                              {o.requisition_status === 'APPROVED' ? (
+                                <span className="badge badge-emerald">Đã cấp NVL</span>
+                              ) : o.requisition_status === 'CHO_BO_SUNG_NVL' ? (
+                                <span className="badge badge-amber">Hẹn bổ sung ({o.promised_restock_date || 'Chờ'})</span>
+                              ) : (
+                                <span className="badge badge-blue">Chờ kho duyệt NVL</span>
+                              )}
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem' }} onClick={() => handleViewDetails(o.order_id)}>
+                                  <Eye size={13} />
+                                </button>
+                                {o.status === 'PENDING' && (
+                                  <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id)}>
+                                    <XCircle size={13} /> Hủy
+                                  </button>
+                                )}
+                                {o.status === 'MATERIALS_APPROVED' && (
+                                  <>
+                                    <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: '0.75rem' }} onClick={() => handleStartOrder(o.order_id)}>
+                                      <Play size={13} /> Bắt đầu sản xuất
+                                    </button>
+                                    <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id)}>
+                                      <XCircle size={13} /> Hủy
+                                    </button>
+                                  </>
+                                )}
+                                {o.status === 'IN_PROGRESS' && (
+                                  <>
+                                    <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: '0.75rem' }} onClick={() => handleOpenInspectModal(o)}>
+                                      <CheckCircle size={13} /> Hoàn Thành & Nghiệm Thu
+                                    </button>
+                                    <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id)}>
+                                      <XCircle size={13} /> Hủy
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MỤC 4: YÊU CẦU LỆNH SẢN XUẤT BỔ SUNG TỪ ĐẠI LÝ                       */}
+      {/* ===================================================================== */}
+      {activeSection === 'dealer_requests' && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">Yêu Cầu Lệnh Sản Xuất Bổ Sung Từ Đại Lý</h3>
+              <p className="card-subtitle">
+                Các yêu cầu nhập hàng của đại lý (qua Bộ phận Phân phối) khi tồn kho thành phẩm không đủ — Duyệt để lập Lệnh SX & Hẹn ngày giao
+              </p>
+            </div>
+          </div>
+          <div className="data-table-wrapper">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Mã Xưởng</th>
-                  <th>Tên Phân Xưởng</th>
-                  <th>Loại Hình Chế Biến</th>
-                  <th>Địa Chỉ Nhà Xưởng</th>
-                  <th>Người Đại Diện Xưởng</th>
-                  <th>Liên Hệ (SĐT)</th>
-                  <th>Công Suất Thiết Kế</th>
-                  <th>Trạng Thái</th>
-                  <th style={{ textAlign: 'center' }}>Thao Tác</th>
+                  <th>Mã Yêu Cầu</th>
+                  <th>Đại Lý Yêu Cầu</th>
+                  <th>Sản Phẩm & SL Đặt</th>
+                  <th>Tồn Kho TP Hiện Tại</th>
+                  <th>Trạng Thái & Lịch Hẹn</th>
+                  <th>Xét Duyệt Sản Xuất</th>
                 </tr>
               </thead>
               <tbody>
-                {workshops.length === 0 ? (
-                  <tr>
-                    <td colSpan="9" style={{ textAlign: 'center', color: '#94a3b8', padding: '28px 0' }}>
-                      Chưa có phân xưởng sản xuất nào được cấu hình.
-                    </td>
-                  </tr>
+                {dealerShortageRequests.length === 0 ? (
+                  <tr><td colSpan="6" style={{ textAlign: 'center', padding: 24, color: '#94a3b8' }}>Chưa có yêu cầu SX bổ sung từ đại lý.</td></tr>
                 ) : (
-                  workshops.map((ws) => (
-                    <tr key={ws.workshop_id}>
-                      <td>
-                        <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>
-                          {ws.workshop_code}
-                        </strong>
-                      </td>
-                      <td style={{ fontWeight: 700, color: '#f8fafc' }}>
-                        {ws.workshop_name}
-                      </td>
-                      <td>
-                        <span className="badge badge-info">{ws.workshop_type}</span>
-                      </td>
-                      <td style={{ color: '#94a3b8', fontSize: '0.82rem', maxWidth: 220 }}>
-                        {ws.location}
-                      </td>
-                      <td style={{ fontWeight: 600, color: '#e2e8f0' }}>
-                        {ws.manager_name || 'Lê Văn Sản'}
-                      </td>
-                      <td>
-                        <span style={{ color: '#34d399', fontWeight: 600, fontFamily: 'monospace' }}>
-                          {ws.contact_phone || '0905123456'}
-                        </span>
-                      </td>
-                      <td style={{ fontWeight: 600 }}>
-                        {Number(ws.capacity_per_day || 2000).toLocaleString('vi-VN')} SP/ngày
-                      </td>
-                      <td>
-                        <span className={`badge ${ws.status === 'ACTIVE' ? 'badge-success' : 'badge-danger'}`}>
-                          {ws.status === 'ACTIVE' ? 'Đang hoạt động' : 'Tạm ngưng'}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            style={{ padding: '4px 8px', fontSize: '0.75rem' }}
-                            onClick={() => handleViewWorkshopHistory(ws)}
-                            title="Xem lịch sử các lệnh sản xuất của xưởng"
-                          >
-                            <History size={14} />
-                            <span style={{ marginLeft: 4 }}>Lịch Sử Lệnh</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            style={{ padding: '4px 8px', fontSize: '0.75rem' }}
-                            onClick={() => handleOpenEditWorkshop(ws)}
-                            title="Chỉnh sửa thông tin xưởng"
-                          >
-                            <Edit size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                  dealerShortageRequests.map((r) => {
+                    const shortage = Math.max(0, Number(r.quantity_requested) - Number(r.available_stock || 0))
+                    const isHandled = ['DANG_SAN_XUAT_BO_SUNG', 'TU_CHOI_SAN_XUAT', 'HOAN_THANH', 'DANG_GIAO_HANG'].includes(r.status)
+                    return (
+                      <tr key={r.request_id}>
+                        <td style={{ fontWeight: 700, color: '#38bdf8' }}>{r.request_code}</td>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{r.customer_name}</div>
+                          <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{r.customer_code} • {r.region}</div>
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{r.product_name}</div>
+                          <div style={{ fontWeight: 700, color: '#fbbf24' }}>Đặt: {Number(r.quantity_requested).toLocaleString('vi-VN')}</div>
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 700, color: shortage > 0 ? '#f43f5e' : '#10b981' }}>
+                            Tồn: {Number(r.available_stock || 0).toLocaleString('vi-VN')}
+                          </div>
+                          {shortage > 0 && <div style={{ fontSize: '0.74rem', color: '#fb7185' }}>Thiếu: {shortage.toLocaleString('vi-VN')}</div>}
+                        </td>
+                        <td>
+                          <span className={`badge ${r.status === 'DANG_SAN_XUAT_BO_SUNG' ? 'badge-emerald' : r.status === 'TU_CHOI_SAN_XUAT' ? 'badge-rose' : 'badge-amber'}`}>
+                            {r.status}
+                          </span>
+                          {r.expected_delivery_date && (
+                            <div style={{ fontSize: '0.75rem', color: '#38bdf8', marginTop: 3 }}>Hẹn giao: {String(r.expected_delivery_date).slice(0, 10)}</div>
+                          )}
+                        </td>
+                        <td>
+                          {!isHandled ? (
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                style={{ padding: '5px 10px', fontSize: '0.76rem' }}
+                                onClick={() => {
+                                  setApprovingDealerReq(r)
+                                  setDealerApproveForm((f) => ({ ...f, notes: `Sản xuất bổ sung cho ${r.customer_name}` }))
+                                }}
+                              >
+                                <CheckCircle size={13} /> Duyệt SX & Hẹn Giao
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '5px 10px', fontSize: '0.76rem', color: '#fb7185' }}
+                                onClick={() => handleDecideDealerReq(r.request_id, 'REJECT', { notes: 'Xưởng quá tải công suất kỳ này' })}
+                              >
+                                <XCircle size={13} /> Từ Chối
+                              </button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>Đã xử lý</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>
@@ -726,992 +1157,378 @@ export default function Production({ addToast, currentUser }) {
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* TAB 3: BÁO CÁO TỔNG KẾT SẢN LƯỢNG THEO THÁNG (QDSX_09)    */}
-      {/* ========================================================= */}
-      {activeTab === 'MONTHLY_SUMMARY' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-          {/* 1. Bảng tiến độ theo tháng */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Calendar size={18} color="#c084fc" />
-              <span>Tiến Độ Sản Xuất & Tỷ Lệ Hao Hụt Theo Tháng (QDSX_09)</span>
-            </h3>
-            <p style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: 16 }}>
-              Thống kê tổng số lệnh sản xuất, sản lượng thực nhận đạt chuẩn và tỷ lệ hao hụt trung bình theo từng kỳ kinh doanh.
-            </p>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Kỳ Báo Cáo / Tháng</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Tổng Sản Lượng Đạt</th>
-                    <th>Tỷ Lệ Hao Hụt Trung Bình</th>
-                    <th>Đánh Giá Kế Hoạch</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.monthly_breakdown || []).map((m, idx) => (
-                    <tr key={idx}>
-                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>{m.month}</td>
-                      <td style={{ fontWeight: 600 }}>{m.total_orders} lệnh</td>
-                      <td style={{ fontWeight: 700, color: '#10b981' }}>
-                        {Number(m.total_output).toLocaleString('vi-VN')} sản phẩm
-                      </td>
-                      <td style={{ fontWeight: 600, color: m.avg_defect_pct > 2.5 ? '#f43f5e' : '#f59e0b' }}>
-                        {m.avg_defect_pct}%
-                      </td>
-                      <td>
-                        <span className="badge badge-success">{m.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      {/* ===================================================================== */}
+      {/* MỤC 5: BÁO CÁO SẢN XUẤT                                               */}
+      {/* ===================================================================== */}
+      {activeSection === 'reports' && (
+        <div className="card">
+          <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <h3 className="card-title">Báo Cáo Tổng Kết Sản Lượng & Tỷ Lệ Hao Hụt Sản Xuất</h3>
+              <p className="card-subtitle">Thống kê hiệu suất phân xưởng, số lượng đạt chuẩn và tỷ lệ hao hụt theo tháng & sản phẩm</p>
             </div>
+            <button type="button" className="btn btn-primary" onClick={() => window.print()}>
+              <Printer size={15} />
+              <span>Xuất Báo Cáo Sản Xuất (PDF / Bản In)</span>
+            </button>
           </div>
 
-          {/* 2. Bảng tổng kết theo từng dòng sản phẩm */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14 }}>
-              Tổng Kết Sản Lượng Hoàn Thành Theo Từng Dòng Sản Phẩm
-            </h3>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Mã SP</th>
-                    <th>Tên Sản Phẩm</th>
-                    <th>Đơn Vị</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Kế Hoạch Đề Ra</th>
-                    <th>Thực Tế Hoàn Thành</th>
-                    <th>Tỷ Lệ Hoàn Thành</th>
-                    <th>Hao Hụt TB (%)</th>
-                    <th>Tổng Chi Phí Vốn SX</th>
+          <div className="data-table-wrapper" style={{ marginBottom: 20 }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Mốc Thời Gian</th>
+                  <th>Tổng Số Lệnh SX</th>
+                  <th>Tổng Sản Lượng Hoàn Thành</th>
+                  <th>Tỷ Lệ Hao Hụt TB</th>
+                  <th>Trạng Thái Kỳ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(monthlySummary.monthly_breakdown || []).map((m, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 700, color: '#38bdf8' }}>{m.month}</td>
+                    <td style={{ fontWeight: 700 }}>{m.total_orders} lệnh</td>
+                    <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(m.total_output || 0).toLocaleString('vi-VN')} SP</td>
+                    <td style={{ color: '#fbbf24', fontWeight: 700 }}>{m.avg_defect_pct}%</td>
+                    <td><span className="badge badge-emerald">{m.status}</span></td>
                   </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.data || []).map((p) => {
-                    const target = Number(p.total_target_qty || 0)
-                    const comp = Number(p.total_completed_qty || 0)
-                    const rate = target > 0 ? ((comp / target) * 100).toFixed(1) : '100.0'
-                    return (
-                      <tr key={p.product_id}>
-                        <td style={{ fontWeight: 600, color: '#38bdf8' }}>{p.product_code}</td>
-                        <td style={{ fontWeight: 600 }}>{p.product_name}</td>
-                        <td>{p.unit}</td>
-                        <td>{p.total_orders} lệnh</td>
-                        <td style={{ color: '#cbd5e1' }}>{Number(target).toLocaleString('vi-VN')}</td>
-                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(comp).toLocaleString('vi-VN')}</td>
-                        <td>
-                          <span className="badge" style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981', fontWeight: 700 }}>
-                            {rate}%
-                          </span>
-                        </td>
-                        <td style={{ color: Number(p.avg_defect_rate || 0) > 5 ? '#f43f5e' : '#cbd5e1', fontWeight: 600 }}>
-                          {Number(p.avg_defect_rate || 0).toFixed(1)}%
-                        </td>
-                        <td style={{ fontWeight: 700, color: '#f59e0b' }}>
-                          {Number(p.total_production_cost || 0).toLocaleString('vi-VN')} ₫
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 style={{ margin: '0 0 10px', fontSize: '0.92rem' }}>Chi Tiết Theo Sản Phẩm</h4>
+          <div className="data-table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Mã SP</th>
+                  <th>Tên Sản Phẩm</th>
+                  <th>Tổng Lệnh</th>
+                  <th>Sản Lượng Hoàn Thành</th>
+                  <th>Tỷ Lệ Hao Hụt TB</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(monthlySummary.data || []).map((row) => (
+                  <tr key={row.product_id}>
+                    <td style={{ fontWeight: 700 }}>{row.product_code}</td>
+                    <td style={{ fontWeight: 600 }}>{row.product_name}</td>
+                    <td>{row.total_orders}</td>
+                    <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(row.total_completed_qty || 0).toLocaleString('vi-VN')} {row.unit}</td>
+                    <td style={{ color: '#fbbf24' }}>{Number(row.avg_defect_rate || 0).toFixed(1)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* MODAL 1: TẠO LỆNH SẢN XUẤT MỚI (QDSX_05)                  */}
-      {/* ========================================================= */}
-      {showModal && (
+      {/* ===================================================================== */}
+      {/* MODALS CHO QUẢN ĐỐC SẢN XUẤT                                          */}
+      {/* ===================================================================== */}
+
+      {/* 1. Modal Form Nghiệm Thu Hoàn Thành & Tạo Lệnh Nhập Kho TP */}
+      {inspectOrder && (
         <div className="modal-backdrop">
-          <div className="modal-card" style={{ maxWidth: 540 }}>
-            <div className="modal-header">
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0 }}>
-                Lập Lệnh Sản Xuất Mới (Có Mốc Thời Gian & Xưởng)
-              </h3>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ padding: '2px 8px' }}
-                onClick={() => setShowModal(false)}
-              >
-                ✕
+          <div className="modal-card" style={{ maxWidth: 520 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>Nghiệm Thu Thành Phẩm & Tạo Lệnh Nhập Kho</h3>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectOrder(null)}>
+                <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleCreateOrder}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <p style={{ fontSize: '0.84rem', color: '#94a3b8', marginBottom: 12 }}>
+              Lệnh SX: <strong>{inspectOrder.order_code}</strong> • {inspectOrder.product_name} (Kế hoạch: {inspectOrder.target_quantity} {inspectOrder.unit})
+            </p>
+            <form onSubmit={handleConfirmInspectAndCreateReceipt} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div className="form-group">
-                  <label className="form-label">Dòng sản phẩm sản xuất</label>
-                  <select
-                    className="form-select"
-                    value={selectedProductId}
-                    onChange={(e) => setSelectedProductId(e.target.value)}
-                    required
-                  >
-                    {products.map((p) => (
-                      <option key={p.product_id} value={p.product_id}>
-                        {p.product_name} ({p.packaging_spec || p.unit})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div className="form-group">
-                    <label className="form-label">Số lượng kế hoạch</label>
-                    <input
-                      type="number"
-                      min="1"
-                      className="form-input"
-                      value={targetQuantity}
-                      onChange={(e) => setTargetQuantity(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Phân xưởng sản xuất phụ trách</label>
-                    <select
-                      className="form-select"
-                      value={selectedWorkshopId}
-                      onChange={(e) => setSelectedWorkshopId(e.target.value)}
-                      required
-                    >
-                      {workshops.map((w) => (
-                        <option key={w.workshop_id} value={w.workshop_id}>
-                          {w.workshop_name} ({w.workshop_code})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div className="form-group">
-                    <label className="form-label">Ngày bắt đầu sản xuất</label>
-                    <input
-                      type="date"
-                      className="form-input"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Hạn hoàn thành (Deadline)</label>
-                    <input
-                      type="date"
-                      className="form-input"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">Ghi chú & Chỉ đạo kỹ thuật</label>
-                  <textarea
-                    rows={2}
+                  <label className="form-label">SL Thành Phẩm Đạt Chuẩn</label>
+                  <input
+                    type="number"
                     className="form-input"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Yêu cầu kiểm tra nhiệt độ chưng 121 độ C, chuẩn quy cách..."
+                    min="0"
+                    value={inspectForm.good_quantity}
+                    onChange={(e) => setInspectForm({ ...inspectForm, good_quantity: e.target.value })}
+                    required
                   />
                 </div>
-
-                <div style={{ padding: 12, borderRadius: 8, background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', fontSize: '0.8rem', color: '#cbd5e1' }}>
-                  ℹ️ Lệnh sản xuất sau khi tạo sẽ tự động sinh <strong>Phiếu Yêu Cầu Xuất NVL 2 Bước</strong> gửi đến Trưởng kho phê duyệt theo định mức BOM tiêu chuẩn.
+                <div className="form-group">
+                  <label className="form-label">SL Hàng Lỗi / Hao Hụt</label>
+                  <input
+                    type="number"
+                    className="form-input"
+                    min="0"
+                    value={inspectForm.defect_quantity}
+                    onChange={(e) => setInspectForm({ ...inspectForm, defect_quantity: e.target.value })}
+                    required
+                  />
                 </div>
               </div>
-              <div style={{ padding: '16px 20px', borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowModal(false)}
-                >
-                  Hủy Bỏ
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Xác Nhận Tạo Lệnh
-                </button>
+              <div style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', fontSize: '0.85rem' }}>
+                Tỷ lệ thành phẩm đạt chuẩn:{' '}
+                <strong style={{ color: '#10b981' }}>
+                  {(() => {
+                    const g = Number(inspectForm.good_quantity || 0)
+                    const d = Number(inspectForm.defect_quantity || 0)
+                    return g + d > 0 ? `${((g / (g + d)) * 100).toFixed(1)}%` : '0%'
+                  })()}
+                </strong>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Ghi Chú Nghiệm Thu</label>
+                <input className="form-input" value={inspectForm.notes} onChange={(e) => setInspectForm({ ...inspectForm, notes: e.target.value })} />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setInspectOrder(null)}>Hủy</button>
+                <button type="submit" className="btn btn-primary">Hoàn Thành & Tạo Lệnh Nhập Kho TP</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* TAB 3: BÁO CÁO TỔNG KẾT SẢN LƯỢNG THEO THÁNG (QDSX_09)    */}
-      {/* ========================================================= */}
-      {activeTab === 'MONTHLY_SUMMARY' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-          {/* 1. Bảng tiến độ theo tháng */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Calendar size={18} color="#c084fc" />
-              <span>Tiến Độ Sản Xuất & Tỷ Lệ Hao Hụt Theo Tháng (QDSX_09)</span>
-            </h3>
-            <p style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: 16 }}>
-              Thống kê tổng số lệnh sản xuất, sản lượng thực nhận đạt chuẩn và tỷ lệ hao hụt trung bình theo từng kỳ kinh doanh.
-            </p>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Kỳ Báo Cáo / Tháng</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Tổng Sản Lượng Đạt</th>
-                    <th>Tỷ Lệ Hao Hụt Trung Bình</th>
-                    <th>Đánh Giá Kế Hoạch</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.monthly_breakdown || []).map((m, idx) => (
-                    <tr key={idx}>
-                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>{m.month}</td>
-                      <td style={{ fontWeight: 600 }}>{m.total_orders} lệnh</td>
-                      <td style={{ fontWeight: 700, color: '#10b981' }}>
-                        {Number(m.total_output).toLocaleString('vi-VN')} sản phẩm
-                      </td>
-                      <td style={{ fontWeight: 600, color: m.avg_defect_pct > 2.5 ? '#f43f5e' : '#f59e0b' }}>
-                        {m.avg_defect_pct}%
-                      </td>
-                      <td>
-                        <span className="badge badge-success">{m.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* 2. Bảng tổng kết theo từng dòng sản phẩm */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14 }}>
-              Tổng Kết Sản Lượng Hoàn Thành Theo Từng Dòng Sản Phẩm
-            </h3>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Mã SP</th>
-                    <th>Tên Sản Phẩm</th>
-                    <th>Đơn Vị</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Kế Hoạch Đề Ra</th>
-                    <th>Thực Tế Hoàn Thành</th>
-                    <th>Tỷ Lệ Hoàn Thành</th>
-                    <th>Hao Hụt TB (%)</th>
-                    <th>Tổng Chi Phí Vốn SX</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.data || []).map((p) => {
-                    const target = Number(p.total_target_qty || 0)
-                    const comp = Number(p.total_completed_qty || 0)
-                    const rate = target > 0 ? ((comp / target) * 100).toFixed(1) : '100.0'
-                    return (
-                      <tr key={p.product_id}>
-                        <td style={{ fontWeight: 600, color: '#38bdf8' }}>{p.product_code}</td>
-                        <td style={{ fontWeight: 600 }}>{p.product_name}</td>
-                        <td>{p.unit}</td>
-                        <td>{p.total_orders} lệnh</td>
-                        <td style={{ color: '#cbd5e1' }}>{Number(target).toLocaleString('vi-VN')}</td>
-                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(comp).toLocaleString('vi-VN')}</td>
-                        <td>
-                          <span className="badge" style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981', fontWeight: 700 }}>
-                            {rate}%
-                          </span>
-                        </td>
-                        <td style={{ color: Number(p.avg_defect_rate || 0) > 5 ? '#f43f5e' : '#cbd5e1', fontWeight: 600 }}>
-                          {Number(p.avg_defect_rate || 0).toFixed(1)}%
-                        </td>
-                        <td style={{ fontWeight: 700, color: '#f59e0b' }}>
-                          {Number(p.total_production_cost || 0).toLocaleString('vi-VN')} ₫
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* MODAL 2: XEM CHI TIẾT LỆNH SẢN XUẤT (QDSX_04)             */}
-      {/* ========================================================= */}
+      {/* 2. Modal Chi tiết Lệnh SX */}
       {showDetailModal && (
         <div className="modal-backdrop">
-          <div className="modal-card" style={{ maxWidth: 680 }}>
-            <div className="modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FileText size={18} color="#38bdf8" />
-                <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0 }}>
-                  Chi Tiết Lệnh Sản Xuất: {detailOrder?.order_code}
-                </h3>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ padding: '2px 8px' }}
-                onClick={() => setShowDetailModal(false)}
-              >
-                ✕
+          <div className="modal-card" style={{ maxWidth: 660 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>Chi Tiết Lệnh Sản Xuất {detailOrder?.order_code || ''}</h3>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowDetailModal(false)}>
+                <X size={16} />
               </button>
             </div>
-            <div className="modal-body" style={{ maxHeight: '75vh', overflowY: 'auto' }}>
-              {loadingDetail ? (
-                <div style={{ textAlign: 'center', padding: '36px 0', color: '#94a3b8' }}>
-                  Đang tải thông tin chi tiết lệnh sản xuất...
+            {loadingDetail || !detailOrder ? (
+              <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8' }}>Đang tải chi tiết...</div>
+            ) : (
+              <div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14, fontSize: '0.85rem' }}>
+                  <div>Sản phẩm: <strong>{detailOrder.product_name}</strong></div>
+                  <div>Phiên bản BOM: <strong>{detailOrder.bom_version}</strong></div>
+                  <div>Xưởng phụ trách: <strong>{detailOrder.workshop_name}</strong></div>
+                  <div>SL Kế hoạch: <strong>{detailOrder.target_quantity} {detailOrder.unit}</strong></div>
+                  <div>Ngày bắt đầu: <strong>{String(detailOrder.start_time || '').slice(0, 10)}</strong></div>
+                  <div>Deadline: <strong>{String(detailOrder.end_time || '').slice(0, 10)}</strong></div>
                 </div>
-              ) : detailOrder ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  {/* Overview Cards */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-                    <div style={{ background: 'rgba(255, 255, 255, 0.03)', padding: 12, borderRadius: 8, border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                      <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Sản phẩm sản xuất</div>
-                      <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
-                        {detailOrder.product_name}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                        Kế hoạch: {Number(detailOrder.target_quantity).toLocaleString('vi-VN')} {detailOrder.unit}
-                      </div>
-                    </div>
-
-                    <div style={{ background: 'rgba(255, 255, 255, 0.03)', padding: 12, borderRadius: 8, border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                      <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Phân xưởng phụ trách</div>
-                      <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#38bdf8', marginTop: 2 }}>
-                        {detailOrder.workshop_name || 'Xưởng 1 (Khánh Hòa)'}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                        Đại diện: {detailOrder.manager_name || 'Lê Văn Sản'} • ĐT: {detailOrder.contact_phone || '0905123456'}
-                      </div>
-                    </div>
-
-                    <div style={{ background: 'rgba(255, 255, 255, 0.03)', padding: 12, borderRadius: 8, border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                      <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Phiên bản định mức BOM</div>
-                      <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#10b981', marginTop: 2, fontFamily: 'monospace' }}>
-                        {detailOrder.bom_version || 'BOM_TIÊU_CHUẨN_V1'}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                        Ước tính vốn NVL: {Number(detailOrder.total_materials_cost || 0).toLocaleString('vi-VN')} ₫
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Dates & Status */}
-                  <div style={{ padding: 12, borderRadius: 8, background: 'rgba(15, 23, 42, 0.6)', border: '1px solid rgba(255, 255, 255, 0.06)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                    <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
-                      Thời gian: <strong>{detailOrder.start_time ? detailOrder.start_time.slice(0, 10) : 'Hôm nay'}</strong> → Hạn chót:{' '}
-                      <strong style={{ color: '#f59e0b' }}>{detailOrder.end_time ? detailOrder.end_time.slice(0, 10) : 'Chưa định hạn'}</strong>
-                    </div>
-                    <div>
-                      <span className={`badge ${detailOrder.status === 'COMPLETED' || detailOrder.status === 'HOAN_THANH' ? 'badge-success' : 'badge-warning'}`}>
-                        {detailOrder.status}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* BOM Materials List */}
-                  <div>
-                    <h5 style={{ fontSize: '0.9rem', fontWeight: 700, color: '#f8fafc', marginBottom: 8 }}>
-                      Bảng Chi Tiết Định Mức Nguyên Vật Liệu Tiêu Hao
-                    </h5>
-                    <div className="table-responsive">
-                      <table className="data-table" style={{ fontSize: '0.82rem' }}>
-                        <thead>
-                          <tr>
-                            <th>Mã NVL</th>
-                            <th>Tên NVL</th>
-                            <th>Định Mức / 1 SP</th>
-                            <th>Tổng NVL Cần Cho Lô</th>
-                            <th>Tồn Kho Hiện Có</th>
-                            <th>Dự Tính Chi Phí</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {detailOrder.bom_items && detailOrder.bom_items.length > 0 ? (
-                            detailOrder.bom_items.map((it, idx) => (
-                              <tr key={idx}>
-                                <td>
-                                  <span className="badge badge-info">{it.material_code}</span>
-                                </td>
-                                <td style={{ fontWeight: 600 }}>{it.material_name}</td>
-                                <td>
-                                  {Number(it.quantity_required).toLocaleString('vi-VN')} {it.material_unit}
-                                </td>
-                                <td>
-                                  <strong style={{ color: '#38bdf8' }}>
-                                    {Number(it.total_required_quantity || 0).toLocaleString('vi-VN')} {it.material_unit}
-                                  </strong>
-                                </td>
-                                <td>
-                                  <span style={{ color: Number(it.current_stock) >= Number(it.total_required_quantity) ? '#10b981' : '#f43f5e', fontWeight: 600 }}>
-                                    {Number(it.current_stock || 0).toLocaleString('vi-VN')} {it.material_unit}
-                                  </span>
-                                </td>
-                                <td style={{ fontWeight: 600, color: '#34d399' }}>
-                                  {Number(it.line_estimated_cost || 0).toLocaleString('vi-VN')} ₫
-                                </td>
-                              </tr>
-                            ))
-                          ) : (
-                            <tr>
-                              <td colSpan="6" style={{ textAlign: 'center', color: '#94a3b8', padding: '16px 0' }}>
-                                Chưa có danh sách định mức NVL.
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-            <div style={{ padding: '14px 20px', borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setShowDetailModal(false)}
-              >
-                Đóng
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* TAB 3: BÁO CÁO TỔNG KẾT SẢN LƯỢNG THEO THÁNG (QDSX_09)    */}
-      {/* ========================================================= */}
-      {activeTab === 'MONTHLY_SUMMARY' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-          {/* 1. Bảng tiến độ theo tháng */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Calendar size={18} color="#c084fc" />
-              <span>Tiến Độ Sản Xuất & Tỷ Lệ Hao Hụt Theo Tháng (QDSX_09)</span>
-            </h3>
-            <p style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: 16 }}>
-              Thống kê tổng số lệnh sản xuất, sản lượng thực nhận đạt chuẩn và tỷ lệ hao hụt trung bình theo từng kỳ kinh doanh.
-            </p>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Kỳ Báo Cáo / Tháng</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Tổng Sản Lượng Đạt</th>
-                    <th>Tỷ Lệ Hao Hụt Trung Bình</th>
-                    <th>Đánh Giá Kế Hoạch</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.monthly_breakdown || []).map((m, idx) => (
-                    <tr key={idx}>
-                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>{m.month}</td>
-                      <td style={{ fontWeight: 600 }}>{m.total_orders} lệnh</td>
-                      <td style={{ fontWeight: 700, color: '#10b981' }}>
-                        {Number(m.total_output).toLocaleString('vi-VN')} sản phẩm
-                      </td>
-                      <td style={{ fontWeight: 600, color: m.avg_defect_pct > 2.5 ? '#f43f5e' : '#f59e0b' }}>
-                        {m.avg_defect_pct}%
-                      </td>
-                      <td>
-                        <span className="badge badge-success">{m.status}</span>
-                      </td>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Nguyên Vật Liệu</th>
+                      <th>Định Mức/SP</th>
+                      <th>Tổng Cần Dùng</th>
+                      <th>Chi Phí Dự Kiến</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* 2. Bảng tổng kết theo từng dòng sản phẩm */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14 }}>
-              Tổng Kết Sản Lượng Hoàn Thành Theo Từng Dòng Sản Phẩm
-            </h3>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Mã SP</th>
-                    <th>Tên Sản Phẩm</th>
-                    <th>Đơn Vị</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Kế Hoạch Đề Ra</th>
-                    <th>Thực Tế Hoàn Thành</th>
-                    <th>Tỷ Lệ Hoàn Thành</th>
-                    <th>Hao Hụt TB (%)</th>
-                    <th>Tổng Chi Phí Vốn SX</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.data || []).map((p) => {
-                    const target = Number(p.total_target_qty || 0)
-                    const comp = Number(p.total_completed_qty || 0)
-                    const rate = target > 0 ? ((comp / target) * 100).toFixed(1) : '100.0'
-                    return (
-                      <tr key={p.product_id}>
-                        <td style={{ fontWeight: 600, color: '#38bdf8' }}>{p.product_code}</td>
-                        <td style={{ fontWeight: 600 }}>{p.product_name}</td>
-                        <td>{p.unit}</td>
-                        <td>{p.total_orders} lệnh</td>
-                        <td style={{ color: '#cbd5e1' }}>{Number(target).toLocaleString('vi-VN')}</td>
-                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(comp).toLocaleString('vi-VN')}</td>
-                        <td>
-                          <span className="badge" style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981', fontWeight: 700 }}>
-                            {rate}%
-                          </span>
-                        </td>
-                        <td style={{ color: Number(p.avg_defect_rate || 0) > 5 ? '#f43f5e' : '#cbd5e1', fontWeight: 600 }}>
-                          {Number(p.avg_defect_rate || 0).toFixed(1)}%
-                        </td>
-                        <td style={{ fontWeight: 700, color: '#f59e0b' }}>
-                          {Number(p.total_production_cost || 0).toLocaleString('vi-VN')} ₫
-                        </td>
+                  </thead>
+                  <tbody>
+                    {(detailOrder.bom_items || []).map((it) => (
+                      <tr key={it.material_id}>
+                        <td>{it.material_name}</td>
+                        <td>{it.quantity_required} {it.material_unit}</td>
+                        <td style={{ fontWeight: 700, color: '#fbbf24' }}>{Number(it.total_required_quantity).toLocaleString('vi-VN')} {it.material_unit}</td>
+                        <td>{Number(it.line_estimated_cost || 0).toLocaleString('vi-VN')} ₫</td>
                       </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* MODAL 3: THÊM / SỬA PHÂN XƯỞNG SẢN XUẤT (QDSX_03)         */}
-      {/* ========================================================= */}
-      {showWorkshopModal && (
+      {/* 3. Modal Thêm / Sửa Sản phẩm */}
+      {productModalOpen && (
         <div className="modal-backdrop">
-          <div className="modal-card" style={{ maxWidth: 500 }}>
-            <div className="modal-header">
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0 }}>
-                {editingWorkshop ? `Chỉnh Sửa Phân Xưởng: ${editingWorkshop.workshop_code}` : 'Đăng Ký Phân Xưởng Sản Xuất Mới'}
-              </h3>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ padding: '2px 8px' }}
-                onClick={() => setShowWorkshopModal(false)}
-              >
-                ✕
+          <div className="modal-card" style={{ maxWidth: 520 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>{editingProduct ? 'Chỉnh Sửa Sản Phẩm' : 'Thêm Mới Sản Phẩm'}</h3>
+              <button type="button" className="btn btn-secondary" onClick={() => setProductModalOpen(false)}>
+                <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleSaveWorkshop}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 12 }}>
-                  <div className="form-group">
-                    <label className="form-label">Mã xưởng</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={wsCode}
-                      onChange={(e) => setWsCode(e.target.value)}
-                      disabled={!!editingWorkshop}
-                      required
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Tên phân xưởng</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={wsName}
-                      onChange={(e) => setWsName(e.target.value)}
-                      placeholder="Xưởng Chưng Yến Vô Trùng..."
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div className="form-group">
-                    <label className="form-label">Loại hình chế biến</label>
-                    <select
-                      className="form-select"
-                      value={wsType}
-                      onChange={(e) => setWsType(e.target.value)}
-                    >
-                      <option value="YEN_SAO">Chế biến Yến Sào</option>
-                      <option value="CA_PHE">Chế biến Cà Phê</option>
-                      <option value="DONG_GOI">Hoàn thiện & Đóng gói</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Công suất thiết kế (SP/ngày)</label>
-                    <input
-                      type="number"
-                      min="100"
-                      className="form-input"
-                      value={wsCapacity}
-                      onChange={(e) => setWsCapacity(e.target.value)}
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div className="form-group">
-                    <label className="form-label">Người đại diện xưởng</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={wsManager}
-                      onChange={(e) => setWsManager(e.target.value)}
-                      placeholder="Họ tên Quản đốc/Đại diện"
-                      required
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">SĐT liên hệ người đại diện</label>
-                    <input
-                      type="tel"
-                      className="form-input"
-                      value={wsPhone}
-                      onChange={(e) => setWsPhone(e.target.value)}
-                      placeholder="0905123456"
-                      required
-                    />
-                  </div>
-                </div>
-
+            <form onSubmit={handleSaveProduct} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 12 }}>
                 <div className="form-group">
-                  <label className="form-label">Địa chỉ phân xưởng</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={wsLocation}
-                    onChange={(e) => setWsLocation(e.target.value)}
-                    placeholder="Số 12 Trần Phú, Nha Trang, Khánh Hòa..."
-                    required
-                  />
+                  <label className="form-label">Mã SP</label>
+                  <input className="form-input" value={productForm.product_code} onChange={(e) => setProductForm({ ...productForm, product_code: e.target.value })} disabled={!!editingProduct} required />
                 </div>
-
-                {editingWorkshop && (
-                  <div className="form-group">
-                    <label className="form-label">Trạng thái phân xưởng</label>
-                    <select
-                      className="form-select"
-                      value={wsStatus}
-                      onChange={(e) => setWsStatus(e.target.value)}
-                    >
-                      <option value="ACTIVE">Đang hoạt động</option>
-                      <option value="INACTIVE">Tạm ngưng bảo trì</option>
-                    </select>
-                  </div>
-                )}
+                <div className="form-group">
+                  <label className="form-label">Tên Sản Phẩm</label>
+                  <input className="form-input" value={productForm.product_name} onChange={(e) => setProductForm({ ...productForm, product_name: e.target.value })} required />
+                </div>
               </div>
-              <div style={{ padding: '16px 20px', borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowWorkshopModal(false)}
-                >
-                  Hủy Bỏ
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  {editingWorkshop ? 'Lưu Thay Đổi' : 'Đăng Ký Xưởng'}
-                </button>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="form-group">
+                  <label className="form-label">Đơn Vị Tính</label>
+                  <input className="form-input" value={productForm.unit} onChange={(e) => setProductForm({ ...productForm, unit: e.target.value })} required />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Quy Cách Đóng Gói</label>
+                  <input className="form-input" value={productForm.packaging_spec} onChange={(e) => setProductForm({ ...productForm, packaging_spec: e.target.value })} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="form-group">
+                  <label className="form-label">Giá Vốn Dự Kiến (₫)</label>
+                  <input type="number" className="form-input" value={productForm.cost_price} onChange={(e) => setProductForm({ ...productForm, cost_price: Number(e.target.value) })} required />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Giá Bán Tiêu Chuẩn (₫)</label>
+                  <input type="number" className="form-input" value={productForm.selling_price} onChange={(e) => setProductForm({ ...productForm, selling_price: Number(e.target.value) })} required />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setProductModalOpen(false)}>Hủy</button>
+                <button type="submit" className="btn btn-primary">Lưu Sản Phẩm</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* TAB 3: BÁO CÁO TỔNG KẾT SẢN LƯỢNG THEO THÁNG (QDSX_09)    */}
-      {/* ========================================================= */}
-      {activeTab === 'MONTHLY_SUMMARY' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-          {/* 1. Bảng tiến độ theo tháng */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Calendar size={18} color="#c084fc" />
-              <span>Tiến Độ Sản Xuất & Tỷ Lệ Hao Hụt Theo Tháng (QDSX_09)</span>
-            </h3>
-            <p style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: 16 }}>
-              Thống kê tổng số lệnh sản xuất, sản lượng thực nhận đạt chuẩn và tỷ lệ hao hụt trung bình theo từng kỳ kinh doanh.
-            </p>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Kỳ Báo Cáo / Tháng</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Tổng Sản Lượng Đạt</th>
-                    <th>Tỷ Lệ Hao Hụt Trung Bình</th>
-                    <th>Đánh Giá Kế Hoạch</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.monthly_breakdown || []).map((m, idx) => (
-                    <tr key={idx}>
-                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>{m.month}</td>
-                      <td style={{ fontWeight: 600 }}>{m.total_orders} lệnh</td>
-                      <td style={{ fontWeight: 700, color: '#10b981' }}>
-                        {Number(m.total_output).toLocaleString('vi-VN')} sản phẩm
-                      </td>
-                      <td style={{ fontWeight: 600, color: m.avg_defect_pct > 2.5 ? '#f43f5e' : '#f59e0b' }}>
-                        {m.avg_defect_pct}%
-                      </td>
-                      <td>
-                        <span className="badge badge-success">{m.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* 2. Bảng tổng kết theo từng dòng sản phẩm */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14 }}>
-              Tổng Kết Sản Lượng Hoàn Thành Theo Từng Dòng Sản Phẩm
-            </h3>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Mã SP</th>
-                    <th>Tên Sản Phẩm</th>
-                    <th>Đơn Vị</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Kế Hoạch Đề Ra</th>
-                    <th>Thực Tế Hoàn Thành</th>
-                    <th>Tỷ Lệ Hoàn Thành</th>
-                    <th>Hao Hụt TB (%)</th>
-                    <th>Tổng Chi Phí Vốn SX</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.data || []).map((p) => {
-                    const target = Number(p.total_target_qty || 0)
-                    const comp = Number(p.total_completed_qty || 0)
-                    const rate = target > 0 ? ((comp / target) * 100).toFixed(1) : '100.0'
-                    return (
-                      <tr key={p.product_id}>
-                        <td style={{ fontWeight: 600, color: '#38bdf8' }}>{p.product_code}</td>
-                        <td style={{ fontWeight: 600 }}>{p.product_name}</td>
-                        <td>{p.unit}</td>
-                        <td>{p.total_orders} lệnh</td>
-                        <td style={{ color: '#cbd5e1' }}>{Number(target).toLocaleString('vi-VN')}</td>
-                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(comp).toLocaleString('vi-VN')}</td>
-                        <td>
-                          <span className="badge" style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981', fontWeight: 700 }}>
-                            {rate}%
-                          </span>
-                        </td>
-                        <td style={{ color: Number(p.avg_defect_rate || 0) > 5 ? '#f43f5e' : '#cbd5e1', fontWeight: 600 }}>
-                          {Number(p.avg_defect_rate || 0).toFixed(1)}%
-                        </td>
-                        <td style={{ fontWeight: 700, color: '#f59e0b' }}>
-                          {Number(p.total_production_cost || 0).toLocaleString('vi-VN')} ₫
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* MODAL 4: LỊCH SỬ LỆNH SẢN XUẤT CỦA PHÂN XƯỞNG (QDSX_03)    */}
-      {/* ========================================================= */}
-      {showHistoryModal && (
+      {/* 4. Modal Thêm / Sửa Phân Xưởng */}
+      {showWorkshopModal && (
         <div className="modal-backdrop">
-          <div className="modal-card" style={{ maxWidth: 640 }}>
-            <div className="modal-header">
-              <div>
-                <h3 style={{ fontSize: '1.05rem', fontWeight: 800, margin: 0 }}>
-                  Lịch Sử Lệnh Sản Xuất: {historyWorkshop?.workshop_name}
-                </h3>
-                <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: 2 }}>
-                  Mã xưởng: {historyWorkshop?.workshop_code} • Đại diện: {historyWorkshop?.manager_name} ({historyWorkshop?.contact_phone})
+          <div className="modal-card" style={{ maxWidth: 520 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>{editingWorkshop ? 'Chỉnh Sửa Phân Xưởng' : 'Thêm Mới Phân Xưởng'}</h3>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowWorkshopModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveWorkshop} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 12 }}>
+                <div className="form-group">
+                  <label className="form-label">Mã Xưởng</label>
+                  <input className="form-input" value={wsCode} onChange={(e) => setWsCode(e.target.value)} disabled={!!editingWorkshop} required />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Tên Phân Xưởng</label>
+                  <input className="form-input" value={wsName} onChange={(e) => setWsName(e.target.value)} required />
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ padding: '2px 8px' }}
-                onClick={() => setShowHistoryModal(false)}
-              >
-                ✕
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="form-group">
+                  <label className="form-label">Người Đại Diện</label>
+                  <input className="form-input" value={wsManager} onChange={(e) => setWsManager(e.target.value)} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">SĐT Liên Hệ</label>
+                  <input className="form-input" value={wsPhone} onChange={(e) => setWsPhone(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="form-group">
+                  <label className="form-label">Địa Điểm</label>
+                  <input className="form-input" value={wsLocation} onChange={(e) => setWsLocation(e.target.value)} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Năng Suất / Ngày</label>
+                  <input type="number" className="form-input" value={wsCapacity} onChange={(e) => setWsCapacity(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowWorkshopModal(false)}>Hủy</button>
+                <button type="submit" className="btn btn-primary">Lưu Thông Tin Xưởng</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Modal Lịch sử riêng 1 xưởng */}
+      {showHistoryModal && historyWorkshop && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: 660 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>Lịch Sử Sản Xuất: {historyWorkshop.workshop_name}</h3>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowHistoryModal(false)}>
+                <X size={16} />
               </button>
             </div>
-            <div className="modal-body" style={{ maxHeight: '65vh', overflowY: 'auto' }}>
-              {loadingHistory ? (
-                <div style={{ textAlign: 'center', padding: '28px 0', color: '#94a3b8' }}>
-                  Đang tải lịch sử các lệnh sản xuất...
-                </div>
-              ) : historyOrders.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '28px 0', color: '#94a3b8' }}>
-                  Phân xưởng này chưa có lệnh sản xuất nào được phân bổ.
-                </div>
-              ) : (
-                <div className="table-responsive">
-                  <table className="data-table" style={{ fontSize: '0.82rem' }}>
-                    <thead>
-                      <tr>
-                        <th>Mã Lệnh</th>
-                        <th>Sản Phẩm</th>
-                        <th>Kế Hoạch</th>
-                        <th>Đã Hoàn Thành</th>
-                        <th>Trạng Thái</th>
+            <div className="data-table-wrapper">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã Lệnh</th>
+                    <th>Sản Phẩm</th>
+                    <th>SL Kế Hoạch / Đạt Chuẩn</th>
+                    <th>Trạng Thái</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {historyOrders.length === 0 ? (
+                    <tr><td colSpan="4" style={{ textAlign: 'center', padding: 16 }}>Chưa có lệnh sản xuất cho xưởng này.</td></tr>
+                  ) : (
+                    historyOrders.map((ho) => (
+                      <tr key={ho.order_id}>
+                        <td style={{ fontWeight: 700 }}>{ho.order_code}</td>
+                        <td>{ho.product_name}</td>
+                        <td>{ho.target_quantity} / {ho.good_quantity || ho.completed_quantity || 0}</td>
+                        <td>{ho.status}</td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {historyOrders.map((o) => (
-                        <tr key={o.order_id}>
-                          <td>
-                            <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>
-                              {o.order_code}
-                            </strong>
-                          </td>
-                          <td style={{ fontWeight: 600 }}>{o.product_name}</td>
-                          <td>{Number(o.target_quantity).toLocaleString('vi-VN')} {o.unit}</td>
-                          <td>{Number(o.completed_quantity || 0).toLocaleString('vi-VN')}</td>
-                          <td>
-                            <span className={`badge ${o.status === 'HOAN_THANH' || o.status === 'COMPLETED' ? 'badge-success' : 'badge-warning'}`}>
-                              {o.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-            <div style={{ padding: '14px 20px', borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setShowHistoryModal(false)}
-              >
-                Đóng
-              </button>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
       )}
 
-      {/* ========================================================= */}
-      {/* TAB 3: BÁO CÁO TỔNG KẾT SẢN LƯỢNG THEO THÁNG (QDSX_09)    */}
-      {/* ========================================================= */}
-      {activeTab === 'MONTHLY_SUMMARY' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-          {/* 1. Bảng tiến độ theo tháng */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Calendar size={18} color="#c084fc" />
-              <span>Tiến Độ Sản Xuất & Tỷ Lệ Hao Hụt Theo Tháng (QDSX_09)</span>
-            </h3>
-            <p style={{ fontSize: '0.82rem', color: '#94a3b8', marginBottom: 16 }}>
-              Thống kê tổng số lệnh sản xuất, sản lượng thực nhận đạt chuẩn và tỷ lệ hao hụt trung bình theo từng kỳ kinh doanh.
-            </p>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Kỳ Báo Cáo / Tháng</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Tổng Sản Lượng Đạt</th>
-                    <th>Tỷ Lệ Hao Hụt Trung Bình</th>
-                    <th>Đánh Giá Kế Hoạch</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.monthly_breakdown || []).map((m, idx) => (
-                    <tr key={idx}>
-                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>{m.month}</td>
-                      <td style={{ fontWeight: 600 }}>{m.total_orders} lệnh</td>
-                      <td style={{ fontWeight: 700, color: '#10b981' }}>
-                        {Number(m.total_output).toLocaleString('vi-VN')} sản phẩm
-                      </td>
-                      <td style={{ fontWeight: 600, color: m.avg_defect_pct > 2.5 ? '#f43f5e' : '#f59e0b' }}>
-                        {m.avg_defect_pct}%
-                      </td>
-                      <td>
-                        <span className="badge badge-success">{m.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      {/* 6. Modal Duyệt Yêu Cầu SX Bổ Sung Từ Đại Lý */}
+      {approvingDealerReq && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: 500 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ margin: 0 }}>Duyệt Sản Xuất Bổ Sung: {approvingDealerReq.request_code}</h3>
+              <button type="button" className="btn btn-secondary" onClick={() => setApprovingDealerReq(null)}>
+                <X size={16} />
+              </button>
             </div>
-          </div>
-
-          {/* 2. Bảng tổng kết theo từng dòng sản phẩm */}
-          <div className="card">
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 800, marginBottom: 14 }}>
-              Tổng Kết Sản Lượng Hoàn Thành Theo Từng Dòng Sản Phẩm
-            </h3>
-            <div className="table-responsive">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Mã SP</th>
-                    <th>Tên Sản Phẩm</th>
-                    <th>Đơn Vị</th>
-                    <th>Tổng Số Lệnh SX</th>
-                    <th>Kế Hoạch Đề Ra</th>
-                    <th>Thực Tế Hoàn Thành</th>
-                    <th>Tỷ Lệ Hoàn Thành</th>
-                    <th>Hao Hụt TB (%)</th>
-                    <th>Tổng Chi Phí Vốn SX</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(monthlySummary.data || []).map((p) => {
-                    const target = Number(p.total_target_qty || 0)
-                    const comp = Number(p.total_completed_qty || 0)
-                    const rate = target > 0 ? ((comp / target) * 100).toFixed(1) : '100.0'
-                    return (
-                      <tr key={p.product_id}>
-                        <td style={{ fontWeight: 600, color: '#38bdf8' }}>{p.product_code}</td>
-                        <td style={{ fontWeight: 600 }}>{p.product_name}</td>
-                        <td>{p.unit}</td>
-                        <td>{p.total_orders} lệnh</td>
-                        <td style={{ color: '#cbd5e1' }}>{Number(target).toLocaleString('vi-VN')}</td>
-                        <td style={{ fontWeight: 700, color: '#10b981' }}>{Number(comp).toLocaleString('vi-VN')}</td>
-                        <td>
-                          <span className="badge" style={{ background: 'rgba(16,185,129,0.15)', color: '#10b981', fontWeight: 700 }}>
-                            {rate}%
-                          </span>
-                        </td>
-                        <td style={{ color: Number(p.avg_defect_rate || 0) > 5 ? '#f43f5e' : '#cbd5e1', fontWeight: 600 }}>
-                          {Number(p.avg_defect_rate || 0).toFixed(1)}%
-                        </td>
-                        <td style={{ fontWeight: 700, color: '#f59e0b' }}>
-                          {Number(p.total_production_cost || 0).toLocaleString('vi-VN')} ₫
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+            <p style={{ fontSize: '0.84rem', color: '#94a3b8', marginBottom: 12 }}>
+              Đại lý: <strong>{approvingDealerReq.customer_name}</strong> — Cần sản xuất <strong>{approvingDealerReq.quantity_requested}</strong> {approvingDealerReq.product_name}
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="form-group">
+                <label className="form-label">Phân Xưởng Sản Xuất Thực Hiện</label>
+                <select className="form-select" value={dealerApproveForm.workshop_id} onChange={(e) => setDealerApproveForm({ ...dealerApproveForm, workshop_id: Number(e.target.value) })}>
+                  {workshops.map((w) => (
+                    <option key={w.workshop_id} value={w.workshop_id}>{w.workshop_name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Ngày Hẹn Giao Hàng Cho Đại Lý</label>
+                <input
+                  type="date"
+                  className="form-input"
+                  value={dealerApproveForm.promised_delivery_date}
+                  onChange={(e) => setDealerApproveForm({ ...dealerApproveForm, promised_delivery_date: e.target.value })}
+                  required
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setApprovingDealerReq(null)}>Hủy</button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => handleDecideDealerReq(approvingDealerReq.request_id, 'APPROVE', dealerApproveForm)}
+                >
+                  Xác Nhận Lập Lệnh SX & Hẹn Đại Lý
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
     </div>
   )
+}
+
+function roundVal(n) {
+  return Math.round((n || 0) * 100) / 100
 }

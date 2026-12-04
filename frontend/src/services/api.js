@@ -430,6 +430,52 @@ export const api = {
   // QDSX_09: Tổng kết sản lượng sản xuất theo tháng
   getProductionMonthlySummary: () =>
     request('/api/production/monthly-summary'),
+  // Version 2.3.0: Chuẩn hóa luồng Quản Lý Kho & Quản Đốc Sản Xuất
+  getBomHistory: (productId) =>
+    request(`/api/bom/${productId}/history`),
+  decideMaterialRequisition: (reqId, data) =>
+    request(`/api/material-requisitions/${reqId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getMaterialPurchaseRequests: () =>
+    request('/api/material-purchase-requests'),
+  createMaterialPurchaseRequest: (data) =>
+    request('/api/material-purchase-requests', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  approveMaterialPurchaseRequest: (purchaseReqId, data = {}) =>
+    request(`/api/material-purchase-requests/${purchaseReqId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  inspectAndCompleteProductionOrder: (orderId, data) =>
+    request(`/api/production-orders/${orderId}/inspect-and-complete`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  cancelProductionOrder: (orderId, data = {}) =>
+    request(`/api/production-orders/${orderId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getReceivedProductionOrders: () =>
+    request('/api/inventory/received-production-orders'),
+  inspectOrderReturn: (returnId, data) =>
+    request(`/api/distribution/returns/${returnId}/inspect`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getWarehouseLossLogs: () =>
+    request('/api/warehouse/loss-logs'),
+  getDealerShortageRequests: () =>
+    request('/api/production/dealer-shortage-requests'),
+  decideDealerShortageRequest: (requestId, data) =>
+    request(`/api/production/dealer-shortage-requests/${requestId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   // Chẩn đoán & Tự động Reconnect CSDL
   reconnectDB: () =>
     request('/api/system/reconnect-db', {
@@ -437,5 +483,28 @@ export const api = {
     }),
   getDBDiagnostics: () =>
     request('/api/system/db-diagnostics'),
+  // Seam 5 & 6: Phân phối 5 mục & Đại lý 3 mục
+  updateCustomerDiscount: (customerId, discountRate) =>
+    request(`/api/customers/${customerId}/discount`, {
+      method: 'PUT',
+      body: JSON.stringify({ discount_rate: discountRate }),
+    }),
+  getCustomerPurchaseHistory: (customerId) =>
+    request(`/api/customers/${customerId}/purchase-history`),
+  updateSalesOrderStatus: (orderId, data) =>
+    request(`/api/sales-orders/${orderId}/status`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  getDistributionPayments: (customerId = null) =>
+    request('/api/distribution/payments' + (customerId ? `?customer_id=${customerId}` : '')),
+  confirmOrderReturn: (returnId) =>
+    request(`/api/distribution/returns/${returnId}/confirm`, {
+      method: 'POST',
+    }),
+  getDistributionReports: () =>
+    request('/api/distribution/reports'),
+  getDealerInvoices: (customerId = null) =>
+    request('/api/dealer/invoices' + (customerId ? `?customer_id=${customerId}` : '')),
 }
 

@@ -8,7 +8,7 @@ describe('Production Module UI Flow (Seam 3)', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders production orders and allows starting a pending order', async () => {
+  it('enforces one-way flow: blocks start on PENDING and allows starting MATERIALS_APPROVED orders', async () => {
     const mockOrders = [
       {
         order_id: 101,
@@ -17,7 +17,19 @@ describe('Production Module UI Flow (Seam 3)', () => {
         target_quantity: 500,
         completed_quantity: 0,
         status: 'PENDING',
-        notes: 'Lô sản xuất thử nghiệm',
+        requisition_status: 'PENDING_APPROVAL',
+        notes: 'Chờ kho duyệt NVL',
+        unit: 'lọ',
+      },
+      {
+        order_id: 102,
+        order_code: 'PO-2026-102',
+        product_name: 'Yến Lọ Chưng Đông Trùng 70ml',
+        target_quantity: 300,
+        completed_quantity: 0,
+        status: 'MATERIALS_APPROVED',
+        requisition_status: 'APPROVED',
+        notes: 'Kho đã cấp NVL',
         unit: 'lọ',
       },
     ]
@@ -29,31 +41,79 @@ describe('Production Module UI Flow (Seam 3)', () => {
     vi.spyOn(api, 'getProductionOrders').mockResolvedValue({ data: mockOrders })
     vi.spyOn(api, 'getProducts').mockResolvedValue({ data: mockProducts })
     const startSpy = vi.spyOn(api, 'startProductionOrder').mockResolvedValue({
-      message: 'Đã bắt đầu sản xuất và xuất kho NVL theo định mức BOM thành công',
+      success: true,
+      status: 'IN_PROGRESS',
+      message: 'Đã bắt đầu chạy dây chuyền sản xuất (IN_PROGRESS)!',
     })
 
     const addToastMock = vi.fn()
 
     render(<Production addToast={addToastMock} />)
 
-    // Verify order code renders
     await waitFor(() => {
       expect(screen.getByText('PO-2026-101')).toBeInTheDocument()
+      expect(screen.getByText('PO-2026-102')).toBeInTheDocument()
     })
 
-    expect(screen.getByText('Yến Lọ Chưng Đường Phèn 70ml')).toBeInTheDocument()
-    expect(screen.getByText('Chờ duyệt')).toBeInTheDocument()
+    // Filter tabs 6 bước phải đầy đủ
+    expect(screen.getByRole('button', { name: 'Tất cả' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Chờ duyệt NVL' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Đã duyệt NVL' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Đang sản xuất' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Chờ nhập kho' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hoàn thành' })).toBeInTheDocument()
 
-    // Find and click "Bắt đầu (Xuất NVL)" button
-    const startBtn = screen.getByRole('button', { name: /Bắt đầu \(Xuất NVL\)/i })
-    fireEvent.click(startBtn)
+    // Chỉ có DUY NHẤT 1 nút "Bắt đầu sản xuất" (cho lệnh PO-102 MATERIALS_APPROVED), KHÔNG có ở lệnh PENDING
+    const startBtns = screen.getAllByRole('button', { name: /Bắt đầu sản xuất/i })
+    expect(startBtns).toHaveLength(1)
+    fireEvent.click(startBtns[0])
 
     await waitFor(() => {
-      expect(startSpy).toHaveBeenCalledWith(101)
+      expect(startSpy).toHaveBeenCalledWith(102)
       expect(addToastMock).toHaveBeenCalledWith(
-        'Đã bắt đầu sản xuất và xuất kho NVL theo định mức BOM thành công',
+        'Đã bắt đầu chạy dây chuyền sản xuất (IN_PROGRESS)!',
         'success'
       )
+    })
+  })
+
+  it('loads BOM and BOM version history via api.getBOM / api.getBomHistory and updates via api.updateBOM', async () => {
+    vi.spyOn(api, 'getProductionOrders').mockResolvedValue({ data: [] })
+    vi.spyOn(api, 'getProducts').mockResolvedValue({
+      data: [{ product_id: 1, product_name: 'Yến Lọ 70ml', unit: 'Lọ' }],
+    })
+    vi.spyOn(api, 'getMaterials').mockResolvedValue({
+      data: [{ material_id: 1, material_name: 'Tổ yến tinh chế', unit: 'Gram' }],
+    })
+    const bomSpy = vi.spyOn(api, 'getBOM').mockResolvedValue({
+      bom: [{ material_id: 1, material_name: 'Tổ yến tinh chế', material_unit: 'Gram', quantity_required: 1.5, notes: '' }],
+    })
+    const histSpy = vi.spyOn(api, 'getBomHistory').mockResolvedValue({
+      data: [{ history_id: 1, version_code: '011026_v1', notes: 'Định mức chuẩn', items: [{ material_id: 1, quantity_required: 1.5 }] }],
+    })
+    const updSpy = vi.spyOn(api, 'updateBOM').mockResolvedValue({
+      success: true,
+      message: 'Cập nhật thành công định mức BOM (Phiên bản 031226_v2)',
+      bom_version: '031226_v2',
+    })
+
+    render(<Production addToast={vi.fn()} activeSectionProp="products_bom" />)
+
+    const bomTabBtn = await screen.findByRole('button', { name: /Định Mức BOM & Lịch Sử Phiên Bản/i })
+    fireEvent.click(bomTabBtn)
+
+    await waitFor(() => {
+      expect(bomSpy).toHaveBeenCalledWith(1)
+      expect(histSpy).toHaveBeenCalledWith(1)
+    })
+
+    expect(await screen.findByText(/011026_v1/i)).toBeInTheDocument()
+
+    const saveBtn = screen.getByRole('button', { name: /Lưu Định Mức & Sinh Phiên Bản Mới/i })
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(updSpy).toHaveBeenCalledWith(1, expect.objectContaining({ items: expect.any(Array) }))
     })
   })
 })

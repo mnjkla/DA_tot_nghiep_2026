@@ -178,4 +178,55 @@ describe('App Shell, RBAC Guard & Navigation (Seam 2 - Version 1.4.0)', () => {
       expect(screen.getByRole('button', { name: /Đại Lý/i })).toBeInTheDocument()
     })
   })
+
+  it('renders dedicated 4-section Sidebar for QUAN_LY_KHO and hides Production/Storefront (Version 2.3.0)', async () => {
+    localStorage.setItem(
+      'erp_user',
+      JSON.stringify({
+        user_id: 2,
+        username: 'kho',
+        full_name: 'Nguyễn Văn Kho (Trưởng Kho)',
+        role: 'QUAN_LY_KHO',
+      })
+    )
+    localStorage.setItem('erp_auth_token', 'token_quan_ly_kho_2_kho')
+    window.history.pushState({}, '', '/inventory?section=warehouses_suppliers')
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Kho và nhà cung cấp/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Nhập và xuất nguyên vật liệu/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Nhập và xuất thành phẩm/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Tạo báo cáo/i })).toBeInTheDocument()
+    })
+
+    expect(screen.queryByRole('link', { name: /Sản xuất & Xưởng/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Cổng Bán Hàng/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Bán hàng & Đơn/i })).not.toBeInTheDocument()
+  })
+
+  it('renders dedicated 5-section Sidebar for QUAN_DOC_SAN_XUAT (Version 2.3.0)', async () => {
+    localStorage.setItem(
+      'erp_user',
+      JSON.stringify({
+        user_id: 3,
+        username: 'sanxuat',
+        full_name: 'Lê Văn Sản (Quản Đốc SX)',
+        role: 'QUAN_DOC_SAN_XUAT',
+      })
+    )
+    localStorage.setItem('erp_auth_token', 'token_quan_doc_san_xuat_3_sanxuat')
+    window.history.pushState({}, '', '/production?section=products_bom')
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /Sản phẩm & Định mức BOM/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Xưởng sản xuất/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Tạo lệnh sản xuất/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Yêu cầu lệnh SX bổ sung từ đại lý/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /^Báo cáo$/i })).toBeInTheDocument()
+    })
+  })
 })

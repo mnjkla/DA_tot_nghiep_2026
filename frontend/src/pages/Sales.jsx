@@ -19,7 +19,8 @@ import { api } from '../services/api'
 import SortableHeader, { useTableSort, sortArrayByField } from '../components/SortableHeader'
 
 export default function Sales({ addToast, currentUser }) {
-  const [activeTab, setActiveTab] = useState('ORDERS') // 'ORDERS' | 'DEALER_REQUESTS' | 'RETURNS'
+  const isWarehouseRole = currentUser?.role === 'QUAN_LY_KHO' || currentUser?.role === 'WAREHOUSE_MANAGER'
+  const [activeTab, setActiveTab] = useState(isWarehouseRole ? 'DEALER_REQUESTS' : 'ORDERS') // 'ORDERS' | 'DEALER_REQUESTS' | 'RETURNS'
   const [orders, setOrders] = useState([])
   const [customers, setCustomers] = useState([])
   const [products, setProducts] = useState([])
@@ -243,38 +244,40 @@ export default function Sales({ addToast, currentUser }) {
           flexWrap: 'wrap',
         }}
       >
-        <button
-          type="button"
-          onClick={() => setActiveTab('ORDERS')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '8px 18px',
-            borderRadius: 10,
-            fontSize: '0.88rem',
-            fontWeight: 700,
-            cursor: 'pointer',
-            background: activeTab === 'ORDERS' ? 'rgba(16, 185, 129, 0.18)' : 'transparent',
-            color: activeTab === 'ORDERS' ? '#10b981' : '#94a3b8',
-            border: activeTab === 'ORDERS' ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid transparent',
-            transition: 'all 0.2s',
-          }}
-        >
-          <ShoppingBag size={17} />
-          <span>Đơn Bán Hàng & Xuất Kho Thành Phẩm</span>
-          <span
+        {!isWarehouseRole && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('ORDERS')}
             style={{
-              fontSize: '0.72rem',
-              background: 'rgba(16, 185, 129, 0.25)',
-              padding: '2px 7px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '8px 18px',
               borderRadius: 10,
-              color: '#34d399',
+              fontSize: '0.88rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              background: activeTab === 'ORDERS' ? 'rgba(16, 185, 129, 0.18)' : 'transparent',
+              color: activeTab === 'ORDERS' ? '#10b981' : '#94a3b8',
+              border: activeTab === 'ORDERS' ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid transparent',
+              transition: 'all 0.2s',
             }}
           >
-            {orders.length}
-          </span>
-        </button>
+            <ShoppingBag size={17} />
+            <span>Đơn Bán Hàng & Xuất Kho Thành Phẩm</span>
+            <span
+              style={{
+                fontSize: '0.72rem',
+                background: 'rgba(16, 185, 129, 0.25)',
+                padding: '2px 7px',
+                borderRadius: 10,
+                color: '#34d399',
+              }}
+            >
+              {orders.length}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -780,18 +783,29 @@ export default function Sales({ addToast, currentUser }) {
                           {Number(ret.amount_compensated || 0).toLocaleString()} ₫
                         </td>
                         <td>
-                          <span
-                            style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              padding: '2px 8px',
-                              borderRadius: 6,
-                              background: 'rgba(16, 185, 129, 0.15)',
-                              color: '#10b981',
-                            }}
-                          >
-                            ✓ {ret.status === 'DA_XU_LY' ? 'Đã Xử Lý Cấn Trừ' : 'Chờ Tiếp Nhận'}
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <span
+                              style={{
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                padding: '2px 8px',
+                                borderRadius: 6,
+                                background: 'rgba(16, 185, 129, 0.15)',
+                                color: '#10b981',
+                              }}
+                            >
+                              ✓ {ret.status === 'DA_XU_LY' ? 'Đã Xử Lý Cấn Trừ' : 'Chờ Tiếp Nhận'}
+                            </span>
+                            {ret.inspection_status === 'INSPECTED' ? (
+                              <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: 600 }}>
+                                Kho: +{ret.good_quantity || 0} Đạt / {ret.defect_quantity || 0} Lỗi
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '0.72rem', color: '#fbbf24', fontWeight: 600 }}>
+                                ⏳ Chờ kho kiểm định phân loại
+                              </span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))

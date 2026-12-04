@@ -6,7 +6,7 @@
 - **Trần Quốc Bảo** — MSSV: [Điền MSSV]
 - **Nguyễn Hồ Quang Minh** — MSSV: [Điền MSSV]  
 **Giảng viên hướng dẫn:** [Điền tên Giảng viên hướng dẫn]  
-**Phiên bản hệ thống hiện tại:** `v2.2.5` (Sẵn sàng bảo vệ tốt nghiệp)
+**Phiên bản hệ thống hiện tại:** `v2.3.0` (Cập nhật ngày 01/12/2026 - Sẵn sàng bảo vệ tốt nghiệp)
 
 ---
 
@@ -24,10 +24,10 @@ Hệ thống giải quyết bài toán quản trị vận hành toàn diện cho
 $$\text{Thu mua NVL} \longrightarrow \text{Khai báo BOM \& Lệnh SX} \longrightarrow \text{Kiểm soát Xưởng \& Kho Lô} \longrightarrow \text{Phân phối Đại lý 6 Bước} \longrightarrow \text{Storefront VietQR} \longrightarrow \text{BI Dashboard \& AI Forecasting}$$
 
 ### 2. Tóm Tắt Đánh Giá Tiến Độ Chung
-* **Khối lượng công việc hoàn thành:** Đạt **98%** tổng khối lượng đề tài.
-* **Cơ sở dữ liệu:** Hoàn thiện 25 bảng quan hệ chuẩn hóa trên PostgreSQL container (hỗ trợ SQLite Hybrid Fallback).
-* **Kiểm thử tự động (TDD):** **43/43 bài kiểm thử Backend PASS 100%**; **15/15 bài kiểm thử Frontend Component PASS 100%**.
-* **Đóng gói sản phẩm:** Bản build SPA hoàn tất tối ưu hóa chỉ trong **1.36s**, độ trễ API dưới 50ms.
+* **Khối lượng công việc hoàn thành:** Đạt **100%** khối lượng đề tài theo yêu cầu chuẩn hóa luồng nghiệp vụ.
+* **Cơ sở dữ liệu:** Hoàn thiện 27 bảng quan hệ chuẩn hóa trên PostgreSQL container (hỗ trợ SQLite Hybrid Fallback), mở rộng quản lý Lô NVL, Lịch sử BOM, Phiếu thiếu NVL và Sổ theo dõi hao hụt.
+* **Kiểm thử tự động (TDD):** **47/47 bài kiểm thử Backend PASS 100%**; **17/17 bài kiểm thử Frontend Component PASS 100%**.
+* **Đóng gói sản phẩm:** Bản build SPA hoàn tất tối ưu hóa chỉ trong **1.02s**.
 
 ---
 
@@ -70,32 +70,34 @@ flowchart TD
 
 ---
 
-### 2. TÁC NHÂN: QUẢN LÝ KHO & LOGISTICS (`QUAN_LY_KHO`)
-*Tài khoản thử nghiệm:* `kho` / `kho123`
+### 2. TÁC NHÂN: QUẢN LÝ KHO (TRƯỞNG KHO - `QUAN_LY_KHO`)
+*Tài khoản thử nghiệm:* `kho` / `kho123` — *Bố cục Sidebar 4 phân mục chuyên trách (đã loại bỏ `Sản xuất & Xưởng`, `Cổng Bán Hàng`, và bỏ chức năng `Lập đơn bán hàng mới`)*
 
 | Mã Chức Năng | Tên Chức Năng | Tình Trạng Thực Hiện | Chi Tiết Nghiệp Vụ & Kết Quả Đạt Được |
 | :--- | :--- | :---: | :--- |
-| **QLK_01** | **Quản lý danh mục Nhà cung cấp NVL** | **Hoàn thành 100%** | Tab Quản lý Nhà cung cấp: CRUD thông tin nhà cung ứng, theo dõi mã số thuế, đánh giá độ tin cậy và trạng thái hợp tác. |
-| **QLK_02** | **Quản lý Danh mục Các Kho Hàng** | **Hoàn thành 100%** | Quản lý đa kho (Kho NVL trung tâm, Kho thành phẩm), phân công thủ kho quản lý, theo dõi số điện thoại liên hệ và lịch sử giao dịch. |
-| **QLK_04** | **Phiếu nhập kho mua NVL chuẩn hóa** | **Hoàn thành 100%** | Tạo phiếu nhập kho mua nguyên vật liệu từ nhà cung cấp (chọn dropdown trực tiếp), tự động tính chi phí và tăng tồn kho NVL. |
-| **QLK_05** | **Duyệt cấp phát NVL cho Lệnh sản xuất** | **Hoàn thành 100%** | Quy trình kiểm soát 2 bước: Xưởng yêu cầu -> Thủ kho kiểm tra thực tế và bấm duyệt xuất NVL theo định mức BOM. |
-| **QLK_06** | **Nghiệm thu nhập kho Thành phẩm sau sản xuất** | **Hoàn thành 100%** | Sau khi xưởng hoàn thành lệnh SX, Thủ kho kiểm tra quy cách và bấm *"Duyệt Nhập Kho Thành Phẩm"*, ghi nhận mã Lô, NSX, HSD vào kho thành phẩm. |
-| **QLK_08** | **Menu nghiệp vụ Xuất Kho & Đổi Trả** | **Hoàn thành 100%** | Tự động đổi tên menu `/sales` thành "Xuất Kho & Đổi Trả" khi đăng nhập tài khoản Kho; ẩn các chức năng thương mại không thuộc phạm vi. |
-| **QLK_10** | **In & Xuất báo cáo tồn kho PDF tiêu chuẩn** | **Hoàn thành 100%** | Tích hợp nút xuất báo cáo kiểm kê tồn kho dạng PDF chuẩn in ấn ký duyệt bên cạnh file Excel `.xlsx`. |
+| **QLK_01** | **Kho và Nhà cung cấp** | **Hoàn thành 100%** | Quản lý đa kho (`warehouses`) và danh sách nhà cung cấp (`suppliers`): thêm mới, chỉnh sửa thông tin kho/NCC, xem lịch sử nhập xuất từng kho. |
+| **QLK_02** | **Danh mục NVL có trong kho & Nhập mua NVL** | **Hoàn thành 100%** | Hiển thị đầy đủ Số lượng, **Số lô**, **Ngày nhập**, **Hạn sử dụng**, **Vị trí kho**. Tạo lệnh mua NVL trực tiếp từ NCC. |
+| **QLK_03** | **Xét duyệt xuất kho NVL theo Lệnh SX (3 nhánh)** | **Hoàn thành 100%** | Mở xem chi tiết danh sách NVL theo BOM; hỗ trợ 3 nút quyết định: **Chấp nhận duyệt xuất**, **Hẹn để bổ sung NVL** (kèm ngày dự kiến) và **Từ chối**. |
+| **QLK_04** | **Xét duyệt mua thêm NVL thiếu từ Lệnh SX** | **Hoàn thành 100%** | Tiếp nhận tự động danh sách NVL thiếu khi hẹn bổ sung; duyệt mua thêm để cộng tồn kho và mở khóa cho Lệnh SX tiếp tục. |
+| **QLK_05** | **Danh mục TP & Xét duyệt nhập kho TP** | **Hoàn thành 100%** | Xem tồn kho TP theo Lô/NSX/HSD/Kho lưu trữ. Khi xưởng gửi lệnh nhập kho TP, Thủ kho **chọn trực tiếp Kho lưu trữ**, cấp Lô/NSX/HSD và duyệt. |
+| **QLK_06** | **Lịch sử các Lệnh SX đã được nhập kho** | **Hoàn thành 100%** | Lưu danh sách các Lệnh SX đã nhập kho (thay thế hoàn toàn menu Sản xuất & Xưởng): thông tin cơ bản lệnh SX, **Ngày duyệt nhập kho TP** và **Kho đang lưu trữ TP**. |
+| **QLK_07** | **Xuất kho TP theo đơn đại lý** | **Hoàn thành 100%** | Tiếp nhận lệnh yêu cầu xuất kho từ Phân phối; kiểm tra tồn kho và lập phiếu xuất kho (`DISP-DLR-...`). Không tham gia tạo đơn bán hàng. |
+| **QLK_08** | **Xử lý Đổi trả hàng & Theo dõi hao hụt** | **Hoàn thành 100%** | Kiểm định phân loại hàng trả: **SL đạt chuẩn** (cộng lại kho bán) và **SL lỗi/hỏng** (tách riêng ghi vào `warehouse_loss_logs` theo dõi hao hụt). |
+| **QLK_09** | **Tạo báo cáo & Cảnh báo AI** | **Hoàn thành 100%** | Xuất báo cáo tồn kho PDF / bản in tiêu chuẩn, lịch sử phiếu xuất nhập và cảnh báo thiếu/dư hàng 30 ngày từ AI. |
 
 ---
 
 ### 3. TÁC NHÂN: QUẢN ĐỐC SẢN XUẤT (`QUAN_DOC_SAN_XUAT`)
-*Tài khoản thử nghiệm:* `sanxuat` / `sanxuat123`
+*Tài khoản thử nghiệm:* `sanxuat` / `sanxuat123` — *Bố cục Sidebar 5 phân mục chuẩn hóa theo quy trình xưởng*
 
 | Mã Chức Năng | Tên Chức Năng | Tình Trạng Thực Hiện | Chi Tiết Nghiệp Vụ & Kết Quả Đạt Được |
 | :--- | :--- | :---: | :--- |
-| **QDSX_02** | **Quản lý Định mức BOM & Đánh số phiên bản** | **Hoàn thành 100%** | Cho phép điều chỉnh định mức kỹ thuật tiêu hao; khi lưu, hệ thống tự động sinh mã phiên bản dạng `BOM_SPxx_DDMMYY_vX`. Bảo toàn định mức cũ cho lệnh SX lịch sử. |
-| **QDSX_03** | **Quản lý Phân Xưởng Sản Xuất** | **Hoàn thành 100%** | Chuẩn hóa thông tin phân xưởng (Xưởng Chưng Cất Yến, Xưởng Cà Phê), người đại diện, số điện thoại, năng suất thiết kế và lịch sử các lệnh sản xuất phụ trách. |
-| **QDSX_04** | **Xem chi tiết Lệnh Sản Xuất** | **Hoàn thành 100%** | Modal hiển thị phiên bản BOM áp dụng, bảng bóc tách nguyên vật liệu tiêu hao, chi phí giá thành tạm tính và phân xưởng chịu trách nhiệm. |
-| **QDSX_05** | **Khởi tạo Lệnh Sản Xuất chuẩn quy trình** | **Hoàn thành 100%** | Bắt buộc chọn Phân xưởng phụ trách, Ngày bắt đầu và Hạn hoàn thành (Deadline); thiết lập trạng thái ban đầu là `CHO_DUYET_NVL`. |
-| **QDSX_06** | **Điều phối vòng đời sản xuất tuần tự** | **Hoàn thành 100%** | Luân chuyển trạng thái: Chờ duyệt NVL $\rightarrow$ Đang sản xuất $\rightarrow$ Chờ kiểm tra $\rightarrow$ Hoàn thành (sẵn sàng chờ thủ kho nghiệm thu). |
-| **QDSX_09** | **Bảng Tổng Kết Sản Lượng Sản Xuất Theo Tháng** | **Hoàn thành 100%** | Bảng thống kê theo Tháng/Năm: tổng số lệnh sản xuất, tổng sản lượng hoàn thành và tỷ lệ hao hụt trung bình (đảm bảo kiểm soát chất lượng). |
+| **QDSX_01** | **Sản phẩm & Định mức BOM (Lưu lịch sử phiên bản)** | **Hoàn thành 100%** | Thêm/Sửa thông tin sản phẩm (mã SP, ĐVT, quy cách, giá vốn, giá bán); thiết lập BOM và tự động lưu lịch sử phiên bản (`ddmmyy_vX`) để không sai lệch lệnh cũ. |
+| **QDSX_02** | **Xưởng sản xuất & Lịch sử xưởng** | **Hoàn thành 100%** | Thêm/Sửa/Xem thông tin xưởng (ID xưởng, tên xưởng, người đại diện, liên hệ — loại bỏ quản lý công nhân). Tab Lịch sử sản xuất xem các lệnh đã hoàn thành & tỷ lệ đạt chuẩn từng xưởng. |
+| **QDSX_03** | **Tạo lệnh SX & Dự toán NVL theo BOM** | **Hoàn thành 100%** | Đăng ký lệnh SX mới gán phân xưởng, ngày bắt đầu, deadline, tự tính tổng NVL dự kiến và gửi yêu cầu xuất NVL sang Quản lý Kho. |
+| **QDSX_04** | **Theo dõi 1 chiều, Form Nghiệm thu & Tạo lệnh nhập kho** | **Hoàn thành 100%** | Luồng trạng thái 1 chiều: Chờ duyệt NVL $\rightarrow$ Đang sản xuất $\rightarrow$ Hoàn thành / Hủy. Khi chọn Hoàn thành, mở **Form Nghiệm thu** nhập SL đạt chuẩn, SL hao hụt (tự tính tỷ lệ đạt) và bấm **"Tạo lệnh nhập kho"** gửi sang Thủ kho. |
+| **QDSX_05** | **Yêu cầu lệnh SX bổ sung từ Đại lý** | **Hoàn thành 100%** | Hiển thị các đơn đại lý thiếu tồn kho từ Phân phối chuyển sang; Quản đốc bấm **Duyệt SX & Hẹn ngày giao** (đẩy vào Các lệnh hiện tại) hoặc **Từ chối**. |
+| **QDSX_06** | **Báo cáo tổng kết sản lượng & Hao hụt** | **Hoàn thành 100%** | Bảng thống kê sản lượng hoàn thành, tỷ lệ thành phẩm đạt chuẩn / hao hụt theo tháng và theo từng sản phẩm, hỗ trợ xuất PDF. |
 
 ---
 
@@ -140,61 +142,55 @@ flowchart TD
 
 ---
 
-### 7. QUY TRÌNH PHỐI HỢP: THU MUA NGUYÊN VẬT LIỆU & HOẠCH ĐỊNH SẢN XUẤT (PROCUREMENT & PRODUCTION)
+### 7. QUY TRÌNH PHỐI HỢP: THU MUA NGUYÊN VẬT LIỆU & HOẠCH ĐỊNH SẢN XUẤT (PROCUREMENT & PRODUCTION - v2.3.0)
 
-Quy trình luân chuyển khép kín giữa **Ban Thu Mua (`thumua`)**, **Quản Lý Kho (`kho`)** và **Quản Đốc Sản Xuất (`sanxuat`)** nhằm đảm bảo không bao giờ đứt gãy chuỗi cung ứng, kiểm soát hao hụt và chất lượng ISO 22000:
+Quy trình luân chuyển khép kín giữa **Quản Lý Kho (`kho`)** và **Quản Đốc Sản Xuất (`sanxuat`)** (hỗ trợ xử lý thiếu NVL tự động, nghiệm thu tỷ lệ tiêu hao tại xưởng và phân loại hàng đổi trả):
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor TM as Ban Thu Mua (thumua)
-    actor QLK as Quản Lý Kho (kho)
     actor QDSX as Quản Đốc Sản Xuất (sanxuat)
-    actor GD as Giám Đốc / AI Engine (admin)
+    actor QLK as Quản Lý Kho (kho)
+    actor DL as Đại Lý / Phân Phối
 
-    Note over GD,TM: Bước 1: Kích hoạt nhu cầu & Thu mua NVL
-    GD->>TM: 1a. Cảnh báo tồn kho an toàn / AI dự báo thiếu hụt NVL
-    TM->>QLK: 1b. Lập "Phiếu nhập mua NVL" (IMP-NVL-xxx) từ Nhà cung cấp
-    QLK->>QLK: 1c. Kiểm nhận hàng, cộng tồn kho nguyên vật liệu
+    Note over QDSX: Bước 1: Định mức BOM & Lập Lệnh SX
+    QDSX->>QDSX: 1a. Cập nhật sản phẩm / BOM -> Lưu lịch sử phiên bản (ddmmyy_vX)
+    QDSX->>QLK: 1b. Tạo "Lệnh SX" (kèm Xưởng, Deadline) -> Gửi "Yêu cầu xuất NVL"
 
-    Note over QDSX: Bước 2: Hoạch định định mức & Lập lệnh SX
-    QDSX->>QDSX: 2a. Khai báo/Cập nhật định mức BOM, tự động sinh mã phiên bản (BOM_SPxx_vX)
-    QDSX->>QDSX: 2b. Lập "Lệnh sản xuất" (PO-xxx): Gán xưởng, ngày bắt đầu, deadline (CHO_DUYET_NVL)
-    QDSX->>QLK: 2c. Gửi "Phiếu yêu cầu xuất kho NVL 2 bước" (REQ-NVL-xxx)
+    Note over QLK: Bước 2: Thủ kho xét duyệt xuất NVL (3 nhánh)
+    QLK->>QLK: 2a. Mở xem chi tiết danh sách NVL đối chiếu tồn kho
+    alt Thiếu NVL
+        QLK->>QLK: 2b. Bấm "Hẹn để bổ sung NVL" -> Tự động sinh lệnh mua thêm NVL thiếu
+        QLK->>QLK: 2c. Duyệt mua thêm NVL từ NCC -> Cộng tồn kho NVL theo Lô/HSD
+    end
+    QLK->>QDSX: 2d. Chấp nhận duyệt xuất NVL -> Lệnh chuyển ĐANG SẢN XUẤT
 
-    Note over QLK,QDSX: Bước 3: Duyệt xuất kho NVL & Tiến hành sản xuất
-    QLK->>QLK: 3a. Thủ kho đối soát số lượng tồn kho NVL thực tế
-    QLK->>QDSX: 3b. Duyệt xuất kho NVL: Hệ thống tự động trừ tồn kho NVL theo BOM
-    QDSX->>QDSX: 3c. Xưởng nhận NVL -> Chuyển trạng thái lệnh SX sang "Đang sản xuất" (IN_PROGRESS)
+    Note over QDSX,QLK: Bước 3: Nghiệm thu xưởng & Nhập kho thành phẩm
+    QDSX->>QDSX: 3a. Bấm "Hoàn thành" -> Nhập Form Nghiệm thu (Đạt chuẩn vs Hao hụt, tính % đạt)
+    QDSX->>QLK: 3b. Bấm "Tạo lệnh nhập kho TP" gửi sang Quản Lý Kho
+    QLK->>QLK: 3c. Chọn trực tiếp Kho lưu trữ TP, cấp Số Lô/NSX/HSD -> Trạng thái "Đã nhập kho"
+    QLK->>QLK: 3d. Lưu vào "Lịch sử lệnh SX đã nhập kho" (kèm ngày duyệt & kho lưu trữ)
 
-    Note over QDSX,QLK: Bước 4: Nghiệm thu thành phẩm & Nhập kho theo Lô
-    QDSX->>QLK: 4a. Xưởng hoàn thành chế biến -> Báo "Hoàn thành Lệnh SX" kèm tỷ lệ hao hụt
-    QLK->>QLK: 4b. Thủ kho kiểm tra chất lượng mẻ hàng (Quy cách, số lượng thực tế)
-    QLK->>QLK: 4c. Bấm "Duyệt Nhập Kho Thành Phẩm": Khai báo mã Lô (BATCH-xxx), NSX, HSD
-    QLK->>GD: 4d. Cộng tồn kho thành phẩm sẵn sàng xuất bán, đẩy thông báo chuông hoàn tất
+    Note over DL,QLK: Bước 4: Xuất kho Đại lý & Kiểm định đổi trả
+    DL->>QLK: 4a. Phân phối chuyển lệnh xuất kho -> Kho lập phiếu xuất kho giao đại lý
+    DL->>QLK: 4b. Hàng lỗi trả về -> Thủ kho phân loại: Đạt chuẩn (cộng kho bán) / Lỗi (Sổ hao hụt)
 ```
-
-**Bảng tóm tắt các mốc kiểm soát cốt lõi:**
-1. **Thu mua nguyên vật liệu (`material_receipts`):** Phân loại theo mùa vụ (Mùa Hè giá đáy tích trữ, Mùa Thu Trung Thu tăng cao), chọn trực tiếp từ danh mục Nhà cung cấp được kiểm định (`suppliers`).
-2. **Quản lý phiên bản định mức (`bill_of_materials`):** Đảm bảo tính nhất quán của giá thành. Mọi thay đổi tỷ lệ thành phần đều sinh phiên bản mới `BOM_SPxx_DDMMYY_vX`, không làm sai lệch chi phí của các lệnh SX đã chạy trước đó.
-3. **Cấp phát NVL 2 bước (`material_requisitions`):** Xưởng không thể tùy ý lấy NVL; bắt buộc phải có lệnh PO và được Thủ kho bấm duyệt xuất kho trên hệ thống để trừ tồn thực tế.
-4. **Nghiệm thu thành phẩm vào kho (`finished_goods_inventory`):** Quản đốc báo hoàn thành chưa đủ để xuất bán; bắt buộc Thủ kho phải nghiệm thu, cấp mã Lô, NSX, HSD theo tiêu chuẩn quản lý chất lượng thực phẩm.
 
 ---
 
 ## III. KẾT QUẢ KIỂM THỬ HỆ THỐNG & ĐỘ ỔN ĐỊNH
 
 ### 1. Kiểm Thử Backend TDD ([backend/test_backend.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_backend.py))
-- **Tổng số test cases:** **43/43 tests PASS 100%** (Thời gian thực thi: **10.82 giây** trên PostgreSQL container).
-- Các kịch bản kiểm thử trọng yếu:
-  - `test_role_based_notification_isolation`: Xác thực đại lý không bao giờ nhận được cảnh báo nhập hàng nội bộ.
-  - `test_transfer_customer_manager_and_ownership_isolation`: Xác thực phân quyền dữ liệu đại lý và bàn giao tiếp quản.
-  - `test_seam1_system_notifications_list_and_mark_read`: Xác thực chuông thông báo và đánh dấu đã đọc.
-  - `test_seam3_web_load_and_concurrency_stress_benchmark`: Kiểm thử chịu tải 100 request đồng thời đạt 100% thành công.
+- **Tổng số test cases:** **47/47 tests PASS 100%** (Thời gian thực thi: **7.03 giây** trên PostgreSQL container).
+- Các kịch bản kiểm thử mới bổ sung trong Version 2.3.0:
+  - `test_v230_warehouse_defer_and_purchase_shortage_workflow`: Hẹn bổ sung NVL $\rightarrow$ Tự động sinh phiếu mua thêm NVL thiếu $\rightarrow$ Duyệt nhập kho NVL.
+  - `test_v230_production_inspect_receive_warehouse_history`: Nghiệm thu xưởng tính tỷ lệ đạt chuẩn $\rightarrow$ Thủ kho chọn kho duyệt nhập kho $\rightarrow$ Ghi nhận lịch sử kèm tên kho & ngày duyệt.
+  - `test_v230_return_inspection_split_good_and_defect`: Kiểm định đổi trả tách hàng đạt chuẩn (cộng tồn kho) và hàng lỗi (ghi sổ hao hụt `warehouse_loss_logs`).
+  - `test_v230_dealer_shortage_decision_by_production_manager`: Quản đốc duyệt yêu cầu SX bổ sung từ đại lý, hẹn ngày giao & lập Lệnh SX.
 
-### 2. Kiểm Thử Giao Diện Frontend ([Storefront.test.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.test.jsx))
-- **Tổng số test cases:** **15/15 tests PASS 100%** (Vitest + Testing Library).
-- Bao phủ đầy đủ luồng: Điều hướng danh mục sản phẩm, tính toán giỏ hàng, mở modal chi tiết sản phẩm, sinh mã VietQR.
+### 2. Kiểm Thử Giao Diện Frontend ([App.test.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/App.test.jsx), [Production.test.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Production.test.jsx), [Storefront.test.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Storefront.test.jsx))
+- **Tổng số test cases:** **17/17 tests PASS 100%** (5/5 test files).
+- Bao phủ: Tách biệt Sidebar 4 mục của Quản lý kho (ẩn Sản xuất & Cổng bán hàng), Sidebar 5 mục của Quản đốc SX, luồng Production & Sales & Storefront.
 
 ### 3. Đóng Gói Ứng Dụng (Production Build)
 ```bash
@@ -202,8 +198,8 @@ vite build
 ✓ 2509 modules transformed.
 dist/index.html                   0.68 kB │ gzip: 0.42 kB
 dist/assets/index-DU8T98_S.css   11.82 kB │ gzip: 3.09 kB
-dist/assets/index-DHwlR8tq.js  1,105.84 kB │ gzip: 288.56 kB
-✓ built in 1.36s
+dist/assets/index-QncMP_Ge.js  1,126.47 kB │ gzip: 294.50 kB
+✓ built in 1.02s
 ```
 
 ---
