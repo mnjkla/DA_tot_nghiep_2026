@@ -8,7 +8,7 @@ if CURRENT_DIR not in sys.path:
 import sqlite3
 import uuid
 from datetime import datetime, date, timedelta
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
