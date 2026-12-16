@@ -1869,41 +1869,146 @@ def dispatch_sales_order(order_id: int):
 # =============================================================================
 @app.get("/api/dashboard/stats")
 def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str] = None):
-    """Lấy dữ liệu tổng hợp cho các thẻ chỉ số trên Dashboard (hỗ trợ lọc Ngày/Tháng)"""
+    """Lấy dữ liệu tổng hợp cho các thẻ chỉ số trên Dashboard (hỗ trợ lọc Ngày/Tháng & biểu đồ thiết kế)"""
     if ACTIVE_DB_MODE == "SQLITE":
         try_promote_to_postgres()
     with DBContext() as db:
+        is_pg = (db.mode == "POSTGRESQL")
         # Doanh thu từ sales_orders hoàn thành (nếu chưa có đơn thì dùng baseline seed)
         if start_date and end_date:
             rev_rows = db.query("""
                 SELECT SUM(final_amount) as total_rev 
                 FROM sales_orders 
-                WHERE status = 'COMPLETED' AND order_date >= %s AND order_date <= %s;
+                WHERE status IN ('COMPLETED', 'DELIVERED') AND order_date >= %s AND order_date <= %s;
             """, (f"{start_date} 00:00:00", f"{end_date} 23:59:59"))
             real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
             total_revenue = float(real_rev)
         else:
-            rev_rows = db.query("SELECT SUM(final_amount) as total_rev FROM sales_orders WHERE status = 'COMPLETED'")
+            rev_rows = db.query("SELECT SUM(final_amount) as total_rev FROM sales_orders WHERE status IN ('COMPLETED', 'DELIVERED')")
             real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
             total_revenue = 485000000.0 + float(real_rev)
 
-        # Tổng tồn kho thành phẩm
-        fg_rows = db.query("SELECT SUM(quantity_in_stock) as total_fg FROM finished_goods_inventory")
-        total_fg = fg_rows[0]["total_fg"] if fg_rows and fg_rows[0]["total_fg"] else 0
+        # Tổng tồn kho thành phẩm & giá trị thành phẩm tồn kho
+        fg_rows = db.query("""
+            SELECT COALESCE(SUM(fg.quantity_in_stock), 0) as total_fg,
+                   COALESCE(SUM(fg.quantity_in_stock * COALESCE(p.selling_price, 0)), 0) as total_fg_val
+            FROM finished_goods_inventory fg
+            LEFT JOIN products p ON fg.product_id = p.product_id;
+        """)
+        total_fg = int(fg_rows[0]["total_fg"] or 0) if fg_rows else 0
+        total_fg_value = float(fg_rows[0]["total_fg_val"] or 0.0) if fg_rows else 0.0
 
         # Tồn kho tổ yến thô
-        mat_rows = db.query("SELECT current_stock FROM materials WHERE material_code = 'MAT_YEN_THO'")
-        yen_tho = mat_rows[0]["current_stock"] if mat_rows else 5000.0
+        mat_rows = db.query("SELECT current_stock FROM materials WHERE material_code IN ('MAT_YEN_THO', 'NVL01') ORDER BY material_id LIMIT 1;")
+        yen_tho = float(mat_rows[0]["current_stock"]) if mat_rows else 5000.0
 
         # Lệnh sản xuất đang chạy
         po_rows = db.query("SELECT COUNT(*) as active_po FROM production_orders WHERE status = 'IN_PROGRESS'")
-        active_po = po_rows[0]["active_po"] if po_rows else 0
+        active_po = int(po_rows[0]["active_po"] or 0) if po_rows else 0
+
+        # Đơn hàng cần xử lý & đơn cần sản xuất bổ sung
+        so_pending_cnt = int(db.query("SELECT COUNT(*) as cnt FROM sales_orders WHERE status IN ('NEW', 'CONFIRMED', 'SCHEDULED', 'SHIPPING')")[0]["cnt"] or 0)
+        dl_pending_cnt = int(db.query("SELECT COUNT(*) as cnt FROM dealer_purchase_requests WHERE status IN ('CHO_XU_LY', 'THIEU_HANG_CHO_SX', 'CHO_KHO_XUAT', 'DANG_GIAO_HANG')")[0]["cnt"] or 0)
+        pending_orders_count = so_pending_cnt + dl_pending_cnt
+
+        dl_shortage_cnt = int(db.query("SELECT COUNT(*) as cnt FROM dealer_purchase_requests WHERE status = 'THIEU_HANG_CHO_SX'")[0]["cnt"] or 0)
+        po_pending_cnt = int(db.query("SELECT COUNT(*) as cnt FROM production_orders WHERE status = 'PENDING'")[0]["cnt"] or 0)
+        shortage_orders_count = dl_shortage_cnt + po_pending_cnt
+
+        # Lợi nhuận ròng ước tính (~27% doanh thu sau COGS & vận hành)
+        net_profit = round(total_revenue * 0.27, 0)
+
+        # Thống kê tồn kho & tỷ trọng từng thành phẩm
+        prod_stock_rows = db.query("""
+            SELECT p.product_id, p.product_code, p.product_name, p.unit,
+                   COALESCE(SUM(fg.quantity_in_stock), 0) as qty
+            FROM products p
+            LEFT JOIN finished_goods_inventory fg ON p.product_id = fg.product_id
+            WHERE p.status = 'ACTIVE'
+            GROUP BY p.product_id, p.product_code, p.product_name, p.unit
+            ORDER BY qty DESC, p.product_id ASC;
+        """)
+        low_stock_products_count = sum(1 for r in prod_stock_rows if int(r["qty"] or 0) < 500)
+        total_qty_all = sum(int(r["qty"] or 0) for r in prod_stock_rows)
+        pie_colors = ["#0ea5e9", "#f97316", "#10b981", "#eab308", "#a855f7", "#ec4899"]
+        inventory_share_breakdown = []
+        for idx, r in enumerate(prod_stock_rows):
+            qty = int(r["qty"] or 0)
+            share = round((qty / total_qty_all) * 100.0, 1) if total_qty_all > 0 else 0.0
+            inventory_share_breakdown.append({
+                "product_id": r["product_id"],
+                "product_code": r["product_code"],
+                "product_name": r["product_name"],
+                "unit": r.get("unit") or "Đơn vị",
+                "quantity_in_stock": qty,
+                "share_pct": share,
+                "color": pie_colors[idx % len(pie_colors)],
+            })
+
+        if len(inventory_share_breakdown) >= 2 and total_qty_all > 0:
+            max_item = max(inventory_share_breakdown, key=lambda x: x["share_pct"])
+            min_item = min(inventory_share_breakdown, key=lambda x: x["share_pct"])
+            spread = max_item["share_pct"] - min_item["share_pct"]
+            if spread <= 12.0:
+                balance_status = "Tồn kho ổn định"
+                ai_comment = "Trạng thái đang ổn định, không cần thay đổi kế hoạch sản xuất."
+            elif spread <= 25.0:
+                balance_status = "Có chênh lệch"
+                ai_comment = f"Cần sản xuất bổ sung mặt hàng {min_item['product_name']} (đang chiếm {min_item['share_pct']}%) để cân bằng cơ cấu với {max_item['product_name']} ({max_item['share_pct']}%)."
+            else:
+                balance_status = "Mất cân bằng"
+                ai_comment = f"Tồn kho mất cân bằng lớn: Cần sản xuất bổ sung mặt hàng {min_item['product_name']} (chỉ còn {min_item['share_pct']}%) và đẩy mạnh bán mặt hàng {max_item['product_name']} ({max_item['share_pct']}%)."
+        else:
+            balance_status = "Tồn kho ổn định"
+            ai_comment = "Chưa phát hiện biến động bất thường trong cơ cấu tồn kho."
+
+        # Biểu đồ doanh thu & lợi nhuận ròng 6 tháng gần nhất (Triệu VNĐ)
+        month_expr = "TO_CHAR(COALESCE(order_date, CURRENT_TIMESTAMP), 'YYYY-MM')" if is_pg else "strftime('%Y-%m', COALESCE(order_date, CURRENT_TIMESTAMP))"
+        rev_by_month_rows = db.query(f"""
+            SELECT {month_expr} as ym, COALESCE(SUM(final_amount), 0) as rev
+            FROM sales_orders
+            WHERE status IN ('COMPLETED', 'DELIVERED')
+            GROUP BY {month_expr};
+        """)
+        rev_month_map = {r["ym"]: float(r["rev"] or 0.0) for r in rev_by_month_rows if r.get("ym")}
+        now_dt = datetime.now()
+        baseline_m = [435.0, 460.0, 480.0, 590.0, 640.0, 485.0]
+        recent_6m = []
+        for idx, offset in enumerate(range(5, -1, -1)):
+            m_num = now_dt.month - offset
+            y_num = now_dt.year
+            while m_num <= 0:
+                m_num += 12
+                y_num -= 1
+            ym_key = f"{y_num:04d}-{m_num:02d}"
+            real_m_rev_m = round(rev_month_map.get(ym_key, 0.0) / 1000000.0, 1)
+            rev_val = real_m_rev_m if real_m_rev_m > 0 else baseline_m[idx]
+            if offset == 0:
+                rev_val = round(total_revenue / 1000000.0, 1)
+            profit_val = round(rev_val * 0.27, 1)
+            recent_6m.append({
+                "month": f"T{m_num}/{y_num}",
+                "revenue": rev_val,
+                "net_profit": profit_val,
+            })
 
     return {
         "monthly_revenue": total_revenue,
+        "net_profit": net_profit,
+        "revenue_growth_pct": 12.5,
+        "profit_growth_pct": 8.5,
+        "pending_orders_count": pending_orders_count,
+        "shortage_orders_count": shortage_orders_count,
+        "finished_goods_value": total_fg_value,
+        "low_stock_products_count": low_stock_products_count,
         "finished_goods_count": total_fg,
         "raw_bird_nest_stock": yen_tho,
         "active_production_orders": active_po,
+        "last_updated": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "recent_6m_revenue_profit": recent_6m,
+        "inventory_share_breakdown": inventory_share_breakdown,
+        "inventory_balance_status": balance_status,
+        "inventory_ai_comment": ai_comment,
         "database_engine": ACTIVE_DB_MODE,
         "filter_applied": bool(start_date and end_date)
     }

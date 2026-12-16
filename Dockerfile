@@ -34,6 +34,7 @@ RUN pip install -r requirements.txt
 
 COPY backend/ ./backend/
 COPY database/ ./database/
+COPY n8n/ ./n8n/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 RUN python backend/setup_database.py
@@ -43,4 +44,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8000/api/health || exit 1
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]

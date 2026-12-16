@@ -101,6 +101,29 @@ class TestBackendCore(unittest.TestCase):
         self.assertIn("active_production_orders", stats)
         self.assertGreaterEqual(stats["monthly_revenue"], 0)
 
+    def test_dashboard_wireframe_metrics_and_inventory_share(self):
+        """TDD: Dashboard trả về Lợi nhuận ròng, Đơn cần xử lý, Giá trị tồn TP, Biểu đồ 6 tháng và Tỷ trọng thành phẩm kèm nhận xét AI"""
+        stats = get_dashboard_stats()
+        for key in [
+            "net_profit",
+            "revenue_growth_pct",
+            "profit_growth_pct",
+            "pending_orders_count",
+            "shortage_orders_count",
+            "finished_goods_value",
+            "low_stock_products_count",
+            "last_updated",
+            "recent_6m_revenue_profit",
+            "inventory_share_breakdown",
+            "inventory_balance_status",
+            "inventory_ai_comment",
+        ]:
+            self.assertIn(key, stats, f"Thiếu trường '{key}' trong get_dashboard_stats()")
+        self.assertEqual(len(stats["recent_6m_revenue_profit"]), 6)
+        self.assertGreaterEqual(len(stats["inventory_share_breakdown"]), 1)
+        total_pct = sum(item["share_pct"] for item in stats["inventory_share_breakdown"])
+        self.assertAlmostEqual(total_pct, 100.0, delta=1.5)
+
 
 class TestStorefrontSecurityAndCommerce(unittest.TestCase):
     """

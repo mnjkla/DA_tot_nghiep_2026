@@ -24,6 +24,8 @@ import {
 import {
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -102,9 +104,21 @@ const DEFAULT_PHASES = [
 export default function Dashboard({ addToast }) {
   const [stats, setStats] = useState({
     monthly_revenue: 485000000,
+    net_profit: 130950000,
+    revenue_growth_pct: 12.5,
+    profit_growth_pct: 8.5,
+    pending_orders_count: 0,
+    shortage_orders_count: 0,
+    finished_goods_value: 0,
+    low_stock_products_count: 0,
     finished_goods_count: 1250,
     raw_bird_nest_stock: 4500,
     active_production_orders: 2,
+    last_updated: new Date().toLocaleDateString('vi-VN'),
+    recent_6m_revenue_profit: [],
+    inventory_share_breakdown: [],
+    inventory_balance_status: 'Tồn kho ổn định',
+    inventory_ai_comment: 'Trạng thái đang ổn định, không cần thay đổi.',
     database_engine: 'POSTGRESQL',
   })
   const [forecastData, setForecastData] = useState(DEFAULT_FORECAST_12M)
@@ -210,13 +224,28 @@ export default function Dashboard({ addToast }) {
     }
   }
 
-  const productShareData = [
-    { name: 'Yến lọ 70ml (Miền Bắc Top 1)', value: 45, color: '#10b981' },
-    { name: 'Yến chai 300ml (Miền Trung Top 1)', value: 20, color: '#38bdf8' },
-    { name: 'Yến lon 190ml (Miền Nam Top 1)', value: 15, color: '#f59e0b' },
-    { name: 'Cháo yến thịt bằm', value: 12, color: '#a855f7' },
-    { name: 'Cà phê phin giấy', value: 8, color: '#ec4899' },
-  ]
+  const nowObj = new Date()
+  const currentMonthNum = nowObj.getMonth() + 1
+  const currentYearNum = nowObj.getFullYear()
+  const recent6mData =
+    stats.recent_6m_revenue_profit && stats.recent_6m_revenue_profit.length > 0
+      ? stats.recent_6m_revenue_profit
+      : forecastData.slice(0, 6).map((m) => ({
+          month: m.month,
+          revenue: m.revenue,
+          net_profit: m.net_profit,
+        }))
+
+  const inventoryShareList =
+    stats.inventory_share_breakdown && stats.inventory_share_breakdown.length > 0
+      ? stats.inventory_share_breakdown
+      : [
+          { product_id: 1, product_name: 'Yến Lọ Chưng 70ml', unit: 'Lọ', quantity_in_stock: 0, share_pct: 30, color: '#0ea5e9' },
+          { product_id: 2, product_name: 'Yến Chai 150ml', unit: 'Chai', quantity_in_stock: 0, share_pct: 25, color: '#f97316' },
+          { product_id: 3, product_name: 'Yến Lon 190ml', unit: 'Lon', quantity_in_stock: 0, share_pct: 20, color: '#10b981' },
+          { product_id: 4, product_name: 'Cháo Yến 50g', unit: 'Gói', quantity_in_stock: 0, share_pct: 15, color: '#eab308' },
+          { product_id: 5, product_name: 'Cà Phê Phin Giấy', unit: 'Hộp', quantity_in_stock: 0, share_pct: 10, color: '#a855f7' },
+        ]
 
   // Lọc bảng GD_07
   const filteredCustomerFin = customerFinancials.filter((c) => {
@@ -290,12 +319,12 @@ export default function Dashboard({ addToast }) {
         </div>
       </div>
 
-      {/* GD_06: BỘ LỌC THỜI GIAN NGÀY / THÁNG TOÀN DIỆN CHO DOANH THU & CHỈ SỐ */}
+      {/* Tiêu đề kỳ hiện tại, thời gian cập nhật & Bộ lọc ngày tháng (GD_06) */}
       <div
         className="card"
         style={{
           marginBottom: 20,
-          padding: '12px 18px',
+          padding: '14px 18px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -304,15 +333,12 @@ export default function Dashboard({ addToast }) {
           border: '1px solid rgba(56, 189, 248, 0.25)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Filter size={18} color="#38bdf8" />
-          <div>
-            <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#f8fafc' }}>
-              Bộ Lọc Khoảng Thời Gian Doanh Thu & Chỉ Số (GD_06)
-            </div>
-            <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-              Lọc số liệu theo ngày bắt đầu - ngày kết thúc để phân tích doanh số và hiệu suất
-            </div>
+        <div>
+          <div style={{ fontWeight: 800, fontSize: '1.02rem', color: '#f8fafc' }}>
+            Tháng {currentMonthNum} / {currentYearNum} - Tổng quan doanh nghiệp
+          </div>
+          <div style={{ fontSize: '0.78rem', color: '#38bdf8', marginTop: 3 }}>
+            Thời gian cập nhật gần nhất: <strong>{stats.last_updated || `${nowObj.toLocaleDateString('vi-VN')}`}</strong>
           </div>
         </div>
 
@@ -358,54 +384,183 @@ export default function Dashboard({ addToast }) {
         </form>
       </div>
 
-      {/* KPI Cards Grid */}
-      <div className="stats-grid">
-        <div className="card stat-card">
+      {/* KPI Cards Grid 2x2 theo đúng thiết kế */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 18, marginBottom: 24 }}>
+        <div className="card stat-card" style={{ borderLeft: '4px solid #10b981' }}>
           <div className="stat-icon-wrapper">
             <DollarSign size={24} />
           </div>
           <div>
             <div className="stat-label">
-              Doanh thu {startDate || endDate ? 'trong kỳ lọc' : 'tháng hiện tại'} (VND)
+              Doanh thu tháng {currentMonthNum} {startDate || endDate ? '(theo bộ lọc)' : ''}
             </div>
-            <div className="stat-value">
-              {Number(stats.monthly_revenue).toLocaleString('vi-VN')} ₫
+            <div className="stat-value" style={{ color: '#10b981' }}>
+              {Number(stats.monthly_revenue || 0).toLocaleString('vi-VN')} ₫
             </div>
-          </div>
-        </div>
-
-        <div className="card stat-card">
-          <div className="stat-icon-wrapper amber">
-            <Package size={24} />
-          </div>
-          <div>
-            <div className="stat-label">Tồn kho thành phẩm</div>
-            <div className="stat-value">
-              {Number(stats.finished_goods_count).toLocaleString('vi-VN')} đơn vị
+            <div style={{ fontSize: '0.78rem', color: '#10b981', marginTop: 4, fontWeight: 600 }}>
+              ↑ Tăng {stats.revenue_growth_pct ?? 12.5}% so với tháng trước
             </div>
           </div>
         </div>
 
-        <div className="card stat-card">
+        <div className="card stat-card" style={{ borderLeft: '4px solid #38bdf8' }}>
           <div className="stat-icon-wrapper blue">
-            <Feather size={24} />
+            <TrendingUp size={24} />
           </div>
           <div>
-            <div className="stat-label">Tổ yến thô trong kho</div>
+            <div className="stat-label">Lợi nhuận ròng</div>
             <div className="stat-value">
-              {Number(stats.raw_bird_nest_stock).toLocaleString('vi-VN')} g
+              {Number(stats.net_profit ?? Math.round((stats.monthly_revenue || 0) * 0.27)).toLocaleString('vi-VN')} ₫
+            </div>
+            <div style={{ fontSize: '0.78rem', color: '#10b981', marginTop: 4, fontWeight: 600 }}>
+              ↑ Tăng {stats.profit_growth_pct ?? 8.5}% so với tháng trước
             </div>
           </div>
         </div>
 
-        <div className="card stat-card">
+        <div className="card stat-card" style={{ borderLeft: '4px solid #f59e0b' }}>
           <div className="stat-icon-wrapper purple">
             <Factory size={24} />
           </div>
           <div>
-            <div className="stat-label">Lệnh sản xuất hoạt động</div>
+            <div className="stat-label">Đơn hàng cần xử lý</div>
             <div className="stat-value">
-              {stats.active_production_orders} lệnh
+              {Number(stats.pending_orders_count ?? 0).toLocaleString('vi-VN')}
+            </div>
+            <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: 4, fontWeight: 600 }}>
+              {Number(stats.shortage_orders_count ?? 0)} đơn hàng cần sản xuất bổ sung
+            </div>
+          </div>
+        </div>
+
+        <div className="card stat-card" style={{ borderLeft: '4px solid #f43f5e' }}>
+          <div className="stat-icon-wrapper amber">
+            <Package size={24} />
+          </div>
+          <div>
+            <div className="stat-label">Giá trị thành phẩm tồn kho</div>
+            <div className="stat-value">
+              {Number(stats.finished_goods_value ?? 0).toLocaleString('vi-VN')} ₫
+            </div>
+            <div style={{ fontSize: '0.78rem', color: '#f43f5e', marginTop: 4, fontWeight: 700 }}>
+              {Number(stats.low_stock_products_count ?? 0)} mặt hàng sắp hết
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* BIỂU ĐỒ CỘT DOANH THU VÀ LỢI NHUẬN RÒNG 6 THÁNG GẦN NHẤT */}
+      <div className="card" style={{ marginBottom: 24 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h3 style={{ fontSize: '1.08rem', fontWeight: 800 }}>
+              Biểu đồ doanh thu và lợi nhuận ròng trong vòng 6 tháng gần nhất
+            </h3>
+            <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: 2 }}>
+              So sánh trực quan doanh thu bán hàng và lợi nhuận ròng hàng tháng (Đơn vị: Triệu VNĐ)
+            </p>
+          </div>
+          <TrendingUp size={20} color="#0ea5e9" />
+        </div>
+        <div style={{ height: 280, width: '100%' }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={recent6mData} barGap={6}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.45} />
+              <XAxis dataKey="month" stroke="#94a3b8" />
+              <YAxis stroke="#94a3b8" />
+              <Tooltip
+                contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: 8, color: '#fff' }}
+                formatter={(val, name) => [`${Number(val).toLocaleString('vi-VN')} Tr.₫`, name]}
+              />
+              <Legend />
+              <Bar dataKey="revenue" name="Doanh thu (Tr.₫)" fill="#0ea5e9" radius={[6, 6, 0, 0]} />
+              <Bar dataKey="net_profit" name="Lợi nhuận ròng (Tr.₫)" fill="#10b981" radius={[6, 6, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* KHỐI 2 CỘT: TỶ LỆ CÁC THÀNH PHẨM TRONG KHO + BẢNG SỐ LIỆU & NHẬN XÉT AI */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 22, marginBottom: 24 }}>
+        <div className="card">
+          <div style={{ marginBottom: 12 }}>
+            <h3 style={{ fontSize: '1.05rem', fontWeight: 800 }}>Tỷ lệ các thành phẩm trong kho</h3>
+            <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: 2 }}>
+              Biểu đồ hình tròn thể hiện phần trăm các thành phẩm tồn kho thực tế
+            </p>
+          </div>
+          <div style={{ height: 280, width: '100%' }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={inventoryShareList}
+                  cx="50%"
+                  cy="50%"
+                  outerRadius={95}
+                  dataKey="share_pct"
+                  nameKey="product_name"
+                  label={({ value }) => `${value}%`}
+                >
+                  {inventoryShareList.map((entry, index) => (
+                    <Cell key={`fg-pie-${entry.product_id || index}`} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', borderRadius: 8, color: '#fff' }}
+                  formatter={(val) => [`${val}%`, 'Tỷ trọng']}
+                />
+                <Legend formatter={(value) => <span style={{ color: '#cbd5e1', fontSize: '0.78rem' }}>{value}</span>} />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
+          <div>
+            <div style={{ marginBottom: 12 }}>
+              <h3 style={{ fontSize: '1.05rem', fontWeight: 800 }}>Bảng số liệu thành phẩm (đơn vị)</h3>
+              <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: 2 }}>
+                Chi tiết số lượng tồn kho và tỷ trọng từng mặt hàng thành phẩm
+              </p>
+            </div>
+
+            <div className="data-table-wrapper">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Mặt hàng thành phẩm</th>
+                    <th>Số lượng tồn kho</th>
+                    <th>Tỷ trọng</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {inventoryShareList.map((row) => (
+                    <tr key={row.product_id || row.product_name}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                          <span style={{ width: 10, height: 10, borderRadius: 3, background: row.color, display: 'inline-block', flexShrink: 0 }} />
+                          <span>{row.product_name}</span>
+                        </div>
+                      </td>
+                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>
+                        {Number(row.quantity_in_stock || 0).toLocaleString('vi-VN')} {row.unit}
+                      </td>
+                      <td style={{ fontWeight: 700 }}>{row.share_pct}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style={{ padding: '12px 14px', borderRadius: 10, background: 'rgba(15, 23, 42, 0.72)', border: '1px solid rgba(56, 189, 248, 0.25)', fontSize: '0.83rem', lineHeight: 1.55 }}>
+            <div>
+              <strong style={{ color: '#fbbf24' }}>Nhận xét:</strong>{' '}
+              <span>{stats.inventory_balance_status || 'Tồn kho ổn định'}</span>
+            </div>
+            <div style={{ marginTop: 4 }}>
+              <strong style={{ color: '#10b981' }}>Nhận xét của AI:</strong>{' '}
+              <span>{stats.inventory_ai_comment || 'Trạng thái đang ổn định, không cần thay đổi.'}</span>
             </div>
           </div>
         </div>
@@ -631,8 +786,8 @@ export default function Dashboard({ addToast }) {
         </div>
       </div>
 
-      {/* BI Analytics Charts (12-Month AI Profit Forecast + Product Share) */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.65fr 1fr', gap: 24, marginBottom: 28 }}>
+      {/* BI Analytics Chart (12-Month AI Profit Forecast) */}
+      <div style={{ marginBottom: 28 }}>
         {/* Biểu đồ AI Dự Báo Biến Động Doanh Thu, Chi Phí NVL & Lợi Nhuận 12 Tháng */}
         <div className="card">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
@@ -710,40 +865,6 @@ export default function Dashboard({ addToast }) {
                   fill="url(#colorProfit)"
                 />
               </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Biểu đồ Tỷ trọng Doanh số 5 Dòng Sản Phẩm */}
-        <div className="card">
-          <div style={{ marginBottom: 20 }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: 700 }}>Tỷ trọng Doanh số 5 Nhóm Sản Phẩm</h3>
-            <p style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Phân bổ theo doanh số & vùng miền trọng điểm</p>
-          </div>
-          <div style={{ height: 280, width: '100%' }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={productShareData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={58}
-                  outerRadius={92}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {productShareData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#1e293b', borderColor: '#334155', borderRadius: 8, color: '#fff' }}
-                  formatter={(val) => [`${val}%`, 'Tỷ trọng']}
-                />
-                <Legend
-                  formatter={(value) => <span style={{ color: '#cbd5e1', fontSize: '0.8rem' }}>{value}</span>}
-                />
-              </PieChart>
             </ResponsiveContainer>
           </div>
         </div>

@@ -1,0 +1,34 @@
+# Git & IDE
+.git/
+.gitignore
+.vscode/
+.idea/
+.agents/
+
+# Frontend heavy dependencies (re-installed clean in Stage 1 builder)
+frontend/node_modules/
+frontend/dist/
+
+# Python caches & local secrets
+__pycache__/
+*.py[cod]
+.pytest_cache/
+backend/.ai_config.json
+.env
+.env.*
+
+# Local SQLite databases (created fresh or connected to PostgreSQL)
+database/*.db
+database/*.db-wal
+database/*.db-shm
+
+# Non-runtime docs, release archives, external cloned tools & Windows binaries
+docs/
+erp_dataset_csv/
+Nop_Do_An_Tot_Nghiep/
+Nop_Do_An_Tot_Nghiep.zip
+safe-anything/
+viet-humanize/
+*.exe
+*.bat
+*.md
