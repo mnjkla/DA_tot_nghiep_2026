@@ -2,11 +2,16 @@ import os
 import json
 import urllib.request
 import urllib.error
-import re
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
+
+try:
+    from rag_knowledge import knowledge_retriever, _strip_accents
+except ImportError:
+    from backend.rag_knowledge import knowledge_retriever, _strip_accents
 
 # Load environment variable or config
 _CONFIG_FILE = os.path.join(os.path.dirname(__file__), ".ai_config.json")
+
 
 def _load_stored_config() -> dict:
     default_cfg = {
@@ -23,19 +28,21 @@ def _load_stored_config() -> dict:
             pass
     return default_cfg
 
+
 _AI_CONFIG = _load_stored_config()
+
 
 def get_gemini_config() -> dict:
     has_key = bool(_AI_CONFIG.get("api_key", "").strip())
-    # Mask key for privacy
     key_str = _AI_CONFIG.get("api_key", "").strip()
     masked_key = f"{key_str[:6]}...{key_str[-4:]}" if len(key_str) > 10 else ("***" if key_str else "")
     return {
         "gemini_configured": has_key,
         "active_model": _AI_CONFIG.get("model", "gemini-1.5-flash"),
         "masked_key": masked_key,
-        "engine_mode": "GEMINI_CLOUD_AI" if has_key else "SEMANTIC_RAG_OFFLINE"
+        "engine_mode": "GEMINI_CLOUD_AI" if has_key else "HYBRID_RAG_LOCAL",
     }
+
 
 def update_gemini_config(api_key: str, model: str = "gemini-1.5-flash") -> dict:
     _AI_CONFIG["api_key"] = (api_key or "").strip()
@@ -47,30 +54,14 @@ def update_gemini_config(api_key: str, model: str = "gemini-1.5-flash") -> dict:
         print(f"Failed to persist AI config: {e}")
     return get_gemini_config()
 
-def call_gemini_api(prompt: str, system_instruction: str = "") -> Optional[str]:
+
+def _post_gemini(payload: Dict[str, Any], timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+    """Gửi HTTP POST tới Google Gemini generateContent API."""
     api_key = _AI_CONFIG.get("api_key", "").strip()
     if not api_key:
         return None
     model = _AI_CONFIG.get("model", "gemini-1.5-flash")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt}
-                ]
-            }
-        ],
-        "generationConfig": {
-            "temperature": float(_AI_CONFIG.get("temperature", 0.3)),
-            "maxOutputTokens": 1024,
-        }
-    }
-    if system_instruction:
-        payload["system_instruction"] = {
-            "parts": [{"text": system_instruction}]
-        }
 
     try:
         req_data = json.dumps(payload).encode("utf-8")
@@ -78,18 +69,36 @@ def call_gemini_api(prompt: str, system_instruction: str = "") -> Optional[str]:
             url,
             data=req_data,
             headers={"Content-Type": "application/json"},
-            method="POST"
+            method="POST",
         )
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 200:
-                body = json.loads(resp.read().decode("utf-8"))
-                candidates = body.get("candidates", [])
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts and "text" in parts[0]:
-                        return parts[0]["text"].strip()
+                return json.loads(resp.read().decode("utf-8"))
     except Exception as e:
-        print(f"[Gemini RAG Service] API call failed: {e}. Falling back to Semantic RAG.")
+        print(f"[Gemini RAG Service] API call failed: {e}. Falling back to Hybrid Local RAG.")
+    return None
+
+
+def call_gemini_api(prompt: str, system_instruction: str = "") -> Optional[str]:
+    """Gọi Gemini API dạng text thuần (tương thích ngược cho Storefront Sales Chat)."""
+    payload: Dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": float(_AI_CONFIG.get("temperature", 0.3)),
+            "maxOutputTokens": 1024,
+        },
+    }
+    if system_instruction:
+        payload["system_instruction"] = {"parts": [{"text": system_instruction}]}
+
+    body = _post_gemini(payload, timeout=8.0)
+    if not body:
+        return None
+    candidates = body.get("candidates", [])
+    if candidates:
+        parts = candidates[0].get("content", {}).get("parts", [])
+        if parts and "text" in parts[0]:
+            return parts[0]["text"].strip()
     return None
 
 
@@ -101,13 +110,13 @@ ROLE_POLICIES = {
         "title": "Quản Trị Viên",
         "description": "Toàn quyền quản trị và tra cứu mọi dữ liệu",
         "allowed": ["FINANCE", "INVENTORY", "MATERIALS", "PRODUCTION", "BOM", "CUSTOMERS", "PRODUCTS"],
-        "forbidden": []
+        "forbidden": [],
     },
     "GIAM_DOC": {
         "title": "Giám Đốc",
         "description": "Toàn quyền xem báo cáo tài chính, doanh thu, lợi nhuận, kho và sản xuất",
         "allowed": ["FINANCE", "INVENTORY", "MATERIALS", "PRODUCTION", "BOM", "CUSTOMERS", "PRODUCTS"],
-        "forbidden": []
+        "forbidden": [],
     },
     "QUAN_LY_KHO": {
         "title": "Quản Lý Kho",
@@ -116,8 +125,8 @@ ROLE_POLICIES = {
         "forbidden": [
             ("Doanh thu & Lợi nhuận tài chính", ["doanh thu", "lợi nhuận", "doanh số", "tiền bán", "tài chính", "thu nhập", "lãi", "lỗ", "chi phí tổng"], "Ban Giám Đốc"),
             ("Công nợ khách hàng & đại lý", ["công nợ", "nợ của khách", "nợ đại lý", "dư nợ", "hạn mức tín dụng", "credit limit"], "Bộ phận Kế toán / Phân phối"),
-            ("Bí quyết định mức sản xuất (BOM)", ["định mức", "bom", "công thức sản xuất", "tỷ lệ phối trộn", "công thức bí mật"], "Quản đốc Sản xuất")
-        ]
+            ("Bí quyết định mức sản xuất (BOM)", ["định mức", "bom", "công thức sản xuất", "tỷ lệ phối trộn", "công thức bí mật"], "Quản đốc Sản xuất"),
+        ],
     },
     "QUAN_DOC_SAN_XUAT": {
         "title": "Quản Đốc Sản Xuất",
@@ -125,8 +134,8 @@ ROLE_POLICIES = {
         "allowed": ["PRODUCTION", "BOM", "MATERIALS", "PRODUCTS"],
         "forbidden": [
             ("Doanh thu & Lợi nhuận tài chính", ["doanh thu", "lợi nhuận", "doanh số", "tiền bán", "tài chính", "thu nhập", "giá bán sỉ", "giá bán"], "Ban Giám Đốc"),
-            ("Công nợ & Hồ sơ đại lý", ["công nợ", "nợ đại lý", "danh sách đại lý", "dư nợ", "hạn mức tín dụng"], "Bộ phận Phân phối")
-        ]
+            ("Công nợ & Hồ sơ đại lý", ["công nợ", "nợ đại lý", "danh sách đại lý", "dư nợ", "hạn mức tín dụng"], "Bộ phận Phân phối"),
+        ],
     },
     "QUAN_LY_PHAN_PHOI": {
         "title": "Quản Lý Phân Phối",
@@ -134,8 +143,8 @@ ROLE_POLICIES = {
         "allowed": ["INVENTORY", "CUSTOMERS", "PRODUCTS"],
         "forbidden": [
             ("Bí quyết công thức định mức BOM", ["định mức", "bom", "công thức sản xuất", "tỷ lệ phối trộn", "cách nấu", "quy trình pha"], "Quản đốc Sản xuất"),
-            ("Chi phí giá vốn & Báo cáo sản xuất chi tiết", ["giá vốn", "chi phí sản xuất", "lương công nhân", "tỷ lệ hao hụt", "chi phí nguyên liệu"], "Quản đốc SX / Kế toán trưởng")
-        ]
+            ("Chi phí giá vốn & Báo cáo sản xuất chi tiết", ["giá vốn", "chi phí sản xuất", "lương công nhân", "tỷ lệ hao hụt", "chi phí nguyên liệu"], "Quản đốc SX / Kế toán trưởng"),
+        ],
     },
     "DAI_LY": {
         "title": "Đại Lý / Khách Hàng",
@@ -145,10 +154,11 @@ ROLE_POLICIES = {
             ("Doanh thu & Tài chính nội bộ", ["doanh thu", "lợi nhuận", "doanh số", "tài chính", "thu nhập", "báo cáo tài chính", "lãi"], "Ban Giám Đốc"),
             ("Tồn kho tổng & Kho nguyên vật liệu nhà máy", ["tồn kho tổng", "tồn kho toàn hệ thống", "tồn kho nvl", "kho nguyên vật liệu", "kho nvl", "nhập nguyên liệu", "tồn tổ yến thô"], "Bộ phận Kho"),
             ("Kế hoạch sản xuất & Định mức công thức", ["lệnh sản xuất", "kế hoạch sản xuất", "định mức", "bom", "công thức sản xuất", "công thức định mức"], "Bộ phận Sản xuất"),
-            ("Dữ liệu và công nợ của đại lý khác", ["đại lý khác", "danh sách đại lý", "công nợ của ai", "danh bạ khách hàng"], "Quản trị viên")
-        ]
-    }
+            ("Dữ liệu và công nợ của đại lý khác", ["đại lý khác", "danh sách đại lý", "công nợ của ai", "danh bạ khách hàng"], "Quản trị viên"),
+        ],
+    },
 }
+
 
 def check_role_guardrails(role: str, question: str) -> Optional[Dict[str, Any]]:
     """
@@ -172,12 +182,132 @@ def check_role_guardrails(role: str, question: str) -> Optional[Dict[str, Any]]:
                 "sources": ["rbac_guardrail"],
                 "model_used": "RBAC Security Guardrail",
                 "denied": True,
-                "denied_topic": topic_name
+                "denied_topic": topic_name,
             }
     return None
 
+
+# =============================================================================
+# DYNAMIC SQL RETRIEVERS (TRUY XUẤT ĐỘNG TỪ CSDL ERP CÓ KIỂM SOÁT RBAC)
+# =============================================================================
+
+def retrieve_finished_goods(db) -> List[Dict[str, Any]]:
+    """Truy xuất tồn kho thành phẩm thực tế theo từng sản phẩm."""
+    return db.query("""
+        SELECT p.product_name, p.product_code,
+               COALESCE(SUM(fg.quantity_in_stock), 0) AS total_qty,
+               p.unit, p.selling_price
+        FROM products p
+        LEFT JOIN finished_goods_inventory fg ON p.product_id = fg.product_id
+        WHERE p.status = 'ACTIVE'
+        GROUP BY p.product_id, p.product_name, p.product_code, p.unit, p.selling_price
+        ORDER BY p.product_id
+    """)
+
+
+def retrieve_materials(db) -> List[Dict[str, Any]]:
+    """Truy xuất tồn kho nguyên vật liệu thời gian thực."""
+    return db.query("""
+        SELECT material_name, material_code, current_stock, unit, unit_cost
+        FROM materials
+        ORDER BY material_id
+    """)
+
+
+def retrieve_production_orders(db) -> List[Dict[str, Any]]:
+    """Truy xuất các lệnh sản xuất đang mở/đang chạy."""
+    return db.query("""
+        SELECT po.order_code, p.product_name, po.target_quantity, po.status
+        FROM production_orders po
+        JOIN products p ON po.product_id = p.product_id
+        WHERE po.status IN ('IN_PROGRESS', 'PENDING_APPROVAL', 'PENDING')
+        ORDER BY po.order_code DESC
+    """)
+
+
+def retrieve_sales_summary(db) -> Dict[str, Any]:
+    """Truy xuất tổng quan doanh thu thực tế từ bảng sales_orders."""
+    completed = db.query("""
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(final_amount), 0) AS total_rev
+        FROM sales_orders
+        WHERE status = 'COMPLETED'
+    """)
+    all_active = db.query("""
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(final_amount), 0) AS total_rev
+        FROM sales_orders
+        WHERE status != 'CANCELLED'
+    """)
+    comp_row = completed[0] if completed else {"cnt": 0, "total_rev": 0}
+    act_row = all_active[0] if all_active else {"cnt": 0, "total_rev": 0}
+    return {
+        "completed_orders": int(comp_row.get("cnt") or 0),
+        "completed_revenue": float(comp_row.get("total_rev") or 0),
+        "active_orders": int(act_row.get("cnt") or 0),
+        "active_revenue": float(act_row.get("total_rev") or 0),
+    }
+
+
+def retrieve_top_dealers(db, limit: int = 5) -> List[Dict[str, Any]]:
+    """Truy xuất bảng xếp hạng đại lý/khách hàng theo doanh số thực tế."""
+    safe_limit = max(1, min(int(limit), 20))
+    return db.query(f"""
+        SELECT c.customer_id, c.customer_code, c.customer_name, c.customer_type, c.region,
+               COUNT(so.sales_order_id) AS order_count,
+               COALESCE(SUM(so.final_amount), 0) AS total_sales,
+               COALESCE(c.current_debt, 0) AS current_debt
+        FROM customers c
+        LEFT JOIN sales_orders so
+               ON c.customer_id = so.customer_id AND so.status != 'CANCELLED'
+        GROUP BY c.customer_id, c.customer_code, c.customer_name, c.customer_type, c.region, c.current_debt
+        ORDER BY total_sales DESC, order_count DESC, c.customer_id ASC
+        LIMIT {safe_limit}
+    """)
+
+
+def retrieve_dealer_debts(db, limit: int = 10) -> List[Dict[str, Any]]:
+    """Truy xuất tình hình công nợ và hạn mức tín dụng của đại lý/khách hàng."""
+    safe_limit = max(1, min(int(limit), 30))
+    return db.query(f"""
+        SELECT customer_code, customer_name, customer_type, region,
+               COALESCE(current_debt, 0) AS current_debt,
+               COALESCE(credit_limit, 0) AS credit_limit
+        FROM customers
+        ORDER BY current_debt DESC, customer_id ASC
+        LIMIT {safe_limit}
+    """)
+
+
+def retrieve_top_products(db, limit: int = 5) -> List[Dict[str, Any]]:
+    """Truy xuất top sản phẩm bán chạy dựa trên sales_order_details thực tế."""
+    safe_limit = max(1, min(int(limit), 20))
+    return db.query(f"""
+        SELECT p.product_id, p.product_code, p.product_name, p.unit,
+               COALESCE(SUM(sod.quantity), 0) AS total_sold_qty,
+               COALESCE(SUM(sod.quantity * sod.unit_price), 0) AS total_product_revenue
+        FROM products p
+        LEFT JOIN sales_order_details sod ON p.product_id = sod.product_id
+        LEFT JOIN sales_orders so ON sod.sales_order_id = so.sales_order_id AND so.status != 'CANCELLED'
+        WHERE p.status = 'ACTIVE'
+        GROUP BY p.product_id, p.product_code, p.product_name, p.unit
+        ORDER BY total_sold_qty DESC, total_product_revenue DESC, p.product_id ASC
+        LIMIT {safe_limit}
+    """)
+
+
+def retrieve_bom_recipes(db, limit: int = 12) -> List[Dict[str, Any]]:
+    """Truy xuất định mức nguyên vật liệu sản xuất (BOM)."""
+    safe_limit = max(1, min(int(limit), 30))
+    return db.query(f"""
+        SELECT p.product_name, m.material_name, b.quantity_required, b.unit
+        FROM bill_of_materials b
+        JOIN products p ON b.product_id = p.product_id
+        JOIN materials m ON b.material_id = m.material_id
+        LIMIT {safe_limit}
+    """)
+
+
 def build_erp_live_context(db, role: str = "GIAM_DOC") -> Dict[str, Any]:
-    """Trích xuất dữ liệu CSDL thời gian thực làm context grounding cho RAG, lọc theo Role"""
+    """Trích xuất dữ liệu CSDL thời gian thực làm context grounding cho RAG, lọc theo Role."""
     role = (role or "DAI_LY").upper()
     policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
     allowed = policy["allowed"]
@@ -187,83 +317,211 @@ def build_erp_live_context(db, role: str = "GIAM_DOC") -> Dict[str, Any]:
         "materials": [],
         "production_orders": [],
         "total_revenue": None,
-        "bom_recipes": []
+        "sales_summary": None,
+        "top_dealers": [],
+        "dealer_debts": [],
+        "top_products": [],
+        "bom_recipes": [],
     }
 
-    # 1. Tồn kho thành phẩm
     if "INVENTORY" in allowed or "PRODUCTS" in allowed:
-        stocks = db.query("""
-            SELECT p.product_name, p.product_code, COALESCE(SUM(fg.quantity_in_stock), 0) as total_qty, p.unit, p.selling_price
-            FROM products p
-            LEFT JOIN finished_goods_inventory fg ON p.product_id = fg.product_id
-            WHERE p.status = 'ACTIVE'
-            GROUP BY p.product_id
-        """)
-        context["finished_goods"] = stocks
+        context["finished_goods"] = retrieve_finished_goods(db)
 
-    # 2. Tồn kho nguyên vật liệu
     if "MATERIALS" in allowed:
-        materials = db.query("""
-            SELECT material_name, material_code, current_stock, unit, unit_cost
-            FROM materials
-            ORDER BY material_id
-        """)
-        context["materials"] = materials
+        context["materials"] = retrieve_materials(db)
 
-    # 3. Lệnh sản xuất đang chạy
     if "PRODUCTION" in allowed:
-        pos = db.query("""
-            SELECT po.order_code, p.product_name, po.target_quantity, po.status
-            FROM production_orders po
-            JOIN products p ON po.product_id = p.product_id
-            WHERE po.status IN ('IN_PROGRESS', 'PENDING_APPROVAL', 'PENDING')
-        """)
-        context["production_orders"] = pos
+        context["production_orders"] = retrieve_production_orders(db)
 
-    # 4. Doanh thu & Đơn hàng
     if "FINANCE" in allowed:
-        rev_rows = db.query("SELECT COUNT(*) as cnt, COALESCE(SUM(final_amount), 0) as total_rev FROM sales_orders WHERE status = 'COMPLETED'")
-        total_rev = 485000000.0 + float(rev_rows[0]["total_rev"] if rev_rows else 0)
-        context["total_revenue"] = total_rev
+        summary = retrieve_sales_summary(db)
+        context["sales_summary"] = summary
+        context["total_revenue"] = summary["active_revenue"] or summary["completed_revenue"]
+        context["top_products"] = retrieve_top_products(db, limit=5)
 
-    # 5. Định mức BOM
+    if "CUSTOMERS" in allowed:
+        context["top_dealers"] = retrieve_top_dealers(db, limit=5)
+        context["dealer_debts"] = retrieve_dealer_debts(db, limit=10)
+
     if "BOM" in allowed:
-        boms = db.query("""
-            SELECT p.product_name, m.material_name, b.quantity_required, b.unit
-            FROM bill_of_materials b
-            JOIN products p ON b.product_id = p.product_id
-            JOIN materials m ON b.material_id = m.material_id
-            LIMIT 10
-        """)
-        context["bom_recipes"] = boms
+        context["bom_recipes"] = retrieve_bom_recipes(db, limit=12)
 
     return context
 
-def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "GIAM_DOC") -> Dict[str, Any]:
-    """
-    Bộ phân tích ngữ nghĩa mở rộng cho Tiếng Việt (Flexible Semantic Parser) có lọc RBAC
-    """
-    role = (role or "DAI_LY").upper()
-    policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
-    allowed = policy["allowed"]
-    q = question.lower().strip()
-    
-    # Token matching groups
-    fg_keywords = ["trong kho có gì", "còn tồn những gì", "tồn kho", "thành phẩm", "hàng tồn", "trong kho", "còn hàng gì", "kho còn gì", "kho có gì", "có những sản phẩm nào", "sản phẩm tồn"]
-    mat_keywords = ["nguyên vật liệu", "nguyên liệu", "vật tư", "tổ yến thô", "đường phèn", "tổ yến", "yến thô", "bao bì", "vỏ lọ"]
-    rev_keywords = ["doanh thu", "bán chạy", "doanh số", "tiền bán", "thu nhập", "lợi nhuận"]
-    prod_keywords = ["lệnh sản xuất", "đang sản xuất", "sản xuất gì", "tiến độ sản xuất", "nhà máy đang làm"]
-    bom_keywords = ["định mức", "bom", "công thức", "nguyên liệu cần để làm", "cách làm"]
-    b2b_keywords = ["chính sách đại lý", "giá sỉ", "chiết khấu", "moq", "mua buôn", "b2b", "đại lý"]
-    health_keywords = ["công dụng", "tác dụng", "sức khỏe", "cách dùng", "uống lúc nào", "bổ gì", "hướng dẫn"]
 
-    # 1. Tra cứu tồn kho thành phẩm
-    if ("INVENTORY" in allowed or "PRODUCTS" in allowed) and (any(k in q for k in fg_keywords) or ("kho" in q and ("có" in q or "tồn" in q or "còn" in q))):
+# =============================================================================
+# INTENT SCORING & DYNAMIC ROUTER (THAY THẾ IF/ELSE ĐƠN LẺ)
+# =============================================================================
+
+def _has_any(text: str, terms: List[str]) -> int:
+    """Đếm số cụm từ khớp trong văn bản (hỗ trợ cả có dấu và không dấu)."""
+    text_na = _strip_accents(text)
+    hits = 0
+    for term in terms:
+        if term in text or _strip_accents(term) in text_na:
+            hits += 1
+    return hits
+
+
+def classify_erp_intents(question: str, allowed: List[str]) -> List[Tuple[str, float]]:
+    """
+    Phân loại ý định câu hỏi theo trọng số đa điều kiện (Intent Scoring).
+    Trả về danh sách (intent_name, score) sắp xếp giảm dần, hỗ trợ multi-intent.
+    """
+    q = (question or "").lower().strip()
+    scores: Dict[str, float] = {}
+
+    dealer_terms = ["đại lý", "nhà phân phối", "khách hàng", "đối tác", "agent"]
+    ranking_terms = ["nhiều nhất", "cao nhất", "lớn nhất", "đứng đầu", "top", "hàng đầu", "tốt nhất", "nhất"]
+    sales_terms = ["doanh số", "doanh thu", "bán được", "mua nhiều", "giá trị đơn"]
+    policy_terms = ["chính sách", "chiết khấu", "giá sỉ", "moq", "mua buôn", "b2b", "bảng giá", "ưu đãi", "giao hàng", "đổi trả"]
+    debt_terms = ["công nợ", "dư nợ", "nợ", "hạn mức tín dụng", "gối đầu"]
+
+    has_dealer = _has_any(q, dealer_terms)
+    has_ranking = _has_any(q, ranking_terms)
+    has_sales = _has_any(q, sales_terms)
+    has_policy = _has_any(q, policy_terms)
+    has_debt = _has_any(q, debt_terms)
+
+    # 1. Top đại lý theo doanh số
+    if "CUSTOMERS" in allowed and has_dealer and (has_sales or has_ranking) and not has_debt:
+        scores["TOP_DEALERS_REVENUE"] = 3.0 + has_dealer + has_sales + has_ranking
+
+    # 2. Công nợ đại lý
+    if "CUSTOMERS" in allowed and has_debt and not has_policy:
+        scores["DEALER_DEBT"] = 3.0 + has_debt + has_dealer
+
+    # 3. Top sản phẩm bán chạy
+    if ("FINANCE" in allowed or "PRODUCTS" in allowed) and _has_any(q, ["bán chạy", "chủ lực", "sản phẩm bán", "mặt hàng bán", "top sản phẩm"]):
+        scores["TOP_PRODUCTS"] = 3.5 + has_ranking
+
+    # 4. Doanh thu & lợi nhuận tổng quan
+    if ("FINANCE" in allowed) and _has_any(q, ["doanh thu", "lợi nhuận", "tiền bán", "thu nhập", "báo cáo tài chính"]):
+        if not (has_dealer and has_ranking):
+            scores["SALES_REVENUE"] = 3.0 + _has_any(q, ["doanh thu", "lợi nhuận", "tháng này", "tổng quan"])
+
+    # 5. Tồn kho thành phẩm
+    if ("INVENTORY" in allowed or "PRODUCTS" in allowed) and (
+        _has_any(q, ["trong kho có gì", "còn tồn", "tồn kho", "thành phẩm", "hàng tồn", "trong kho", "còn hàng", "sắp hết", "cảnh báo tồn"])
+        or ("kho" in q and _has_any(q, ["có", "tồn", "còn"]) > 0 and _has_any(q, ["nguyên liệu", "nvl", "vật tư"]) == 0)
+    ):
+        scores["FINISHED_GOODS"] = 3.2
+
+    # 6. Tồn kho nguyên vật liệu
+    if "MATERIALS" in allowed and _has_any(q, ["nguyên vật liệu", "nguyên liệu", "vật tư", "nvl", "tổ yến thô", "đường phèn", "bao bì", "vỏ lọ"]):
+        scores["MATERIALS"] = 3.5
+
+    # 7. Tiến độ lệnh sản xuất
+    if "PRODUCTION" in allowed and _has_any(q, ["lệnh sản xuất", "đang sản xuất", "tiến độ sản xuất", "xưởng sản xuất", "nhà máy đang làm", "tiến độ"]):
+        scores["PRODUCTION_ORDERS"] = 3.2
+
+    # 8. Định mức BOM
+    if "BOM" in allowed and _has_any(q, ["định mức", "bom", "công thức", "nguyên liệu cần để làm"]):
+        scores["BOM_RECIPES"] = 3.5
+
+    # 9. Kiến thức chính sách B2B (chỉ ưu tiên cao khi hỏi về chính sách/chiết khấu/giá sỉ, không tranh chỗ với doanh số/công nợ)
+    if has_policy:
+        scores["KNOWLEDGE_B2B_POLICY"] = 3.0 + has_policy * 1.2
+    elif has_dealer and not has_sales and not has_ranking and not has_debt:
+        scores["KNOWLEDGE_B2B_POLICY"] = 2.0
+
+    # 10. Kiến thức công dụng sản phẩm & hướng dẫn sử dụng
+    if _has_any(q, ["công dụng", "tác dụng", "sức khỏe", "cách dùng", "uống lúc nào", "bổ gì", "hướng dẫn", "cách pha"]):
+        scores["KNOWLEDGE_HEALTH"] = 3.2
+
+    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    return ranked
+
+
+def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any], role: str) -> Optional[Dict[str, Any]]:
+    """Thực thi truy xuất & tạo câu trả lời chuẩn xác theo từng Intent."""
+    if intent == "TOP_DEALERS_REVENUE":
+        dealers = context.get("top_dealers") or []
+        if not dealers:
+            return {
+                "answer": "📊 Hiện chưa có dữ liệu đại lý hoặc đơn hàng bán ra trong cơ sở dữ liệu.",
+                "sources": ["customers", "sales_orders"],
+            }
+        top1 = dealers[0]
+        lines = []
+        for idx, d in enumerate(dealers[:5], start=1):
+            lines.append(
+                f"{idx}. **{d['customer_name']}** (`{d['customer_code']}`"
+                f"{' - ' + d['region'] if d.get('region') else ''}): "
+                f"**{float(d['total_sales']):,.0f} ₫** ({int(d['order_count'])} đơn hàng)"
+            )
+        dealers_str = "\n".join(lines)
+        if float(top1["total_sales"]) > 0:
+            headline = (
+                f"🏆 **Đại lý có doanh số cao nhất hiện tại:** **{top1['customer_name']}** "
+                f"với tổng doanh số **{float(top1['total_sales']):,.0f} ₫** "
+                f"({int(top1['order_count'])} đơn hàng)."
+            )
+        else:
+            headline = "📊 Các đại lý hiện chưa phát sinh doanh số đơn hàng hoàn tất/hoạt động trên hệ thống."
+        reply = (
+            f"{headline}\n\n"
+            f"📋 **Bảng xếp hạng Top Đại Lý theo doanh số thực tế:**\n"
+            f"{dealers_str}"
+        )
+        return {"answer": reply, "sources": ["customers", "sales_orders"]}
+
+    if intent == "DEALER_DEBT":
+        debts = context.get("dealer_debts") or []
+        active_debts = [d for d in debts if float(d.get("current_debt") or 0) > 0]
+        total_debt = sum(float(d.get("current_debt") or 0) for d in debts)
+        if not debts:
+            return {"answer": "💳 Hiện chưa có dữ liệu công nợ đại lý trong hệ thống.", "sources": ["customers"]}
+        rows = active_debts[:5] if active_debts else debts[:5]
+        lines = "\n".join([
+            f"- **{d['customer_name']}** (`{d['customer_code']}`): "
+            f"Dư nợ **{float(d['current_debt']):,.0f} ₫** / Hạn mức {float(d['credit_limit']):,.0f} ₫"
+            for d in rows
+        ])
+        reply = (
+            f"💳 **Báo Cáo Công Nợ Đại Lý (Real-Time ERP):**\n"
+            f"• **Tổng dư nợ toàn hệ thống:** **{total_debt:,.0f} ₫**\n\n"
+            f"{lines}"
+        )
+        return {"answer": reply, "sources": ["customers"]}
+
+    if intent == "TOP_PRODUCTS":
+        prods = context.get("top_products") or []
+        if not prods:
+            return {"answer": "📈 Chưa có dữ liệu bán hàng chi tiết theo sản phẩm.", "sources": ["sales_order_details", "products"]}
+        lines = "\n".join([
+            f"{idx}. **{p['product_name']}**: Đã bán **{int(p['total_sold_qty']):,}** {p['unit']} "
+            f"(Doanh thu: **{float(p['total_product_revenue']):,.0f} ₫**)"
+            for idx, p in enumerate(prods[:5], start=1)
+        ])
+        reply = f"🔥 **Top Sản Phẩm Bán Chạy Nhất (Dữ Liệu Đơn Hàng Thực Tế):**\n\n{lines}"
+        return {"answer": reply, "sources": ["sales_order_details", "sales_orders", "products"]}
+
+    if intent == "SALES_REVENUE":
+        summary = context.get("sales_summary") or {}
+        top_prods = context.get("top_products") or []
+        rev_val = float(summary.get("active_revenue") or context.get("total_revenue") or 0)
+        comp_rev = float(summary.get("completed_revenue") or 0)
+        active_cnt = int(summary.get("active_orders") or 0)
+        top_prod_line = ""
+        if top_prods and int(top_prods[0].get("total_sold_qty") or 0) > 0:
+            tp = top_prods[0]
+            top_prod_line = f"- **Sản phẩm bán chạy nhất:** **{tp['product_name']}** ({int(tp['total_sold_qty']):,} {tp['unit']})\n"
+        reply = (
+            f"📈 **Phân Tích Doanh Thu & Chỉ Số Bán Hàng (Real-Time ERP):**\n"
+            f"- **Tổng doanh thu đơn hàng đang hoạt động ({active_cnt} đơn):** **{rev_val:,.0f} ₫**\n"
+            f"- **Doanh thu đã hoàn tất (COMPLETED):** **{comp_rev:,.0f} ₫**\n"
+            f"{top_prod_line}"
+            f"- **Tình trạng thanh toán:** Áp dụng chính sách gối đầu 30 ngày cho đối tác Đại lý B2B đạt hạn mức tín dụng."
+        )
+        return {"answer": reply, "sources": ["sales_orders", "sales_order_details"]}
+
+    if intent == "FINISHED_GOODS":
+        fgs = context.get("finished_goods") or []
         if role == "DAI_LY":
-            # Đại lý chỉ thấy danh mục sản phẩm đang mở bán và giá
             items_str = "\n".join([
                 f"- **{s['product_name']}**: Quy cách chuẩn, giá niêm yết **{float(s['selling_price']):,.0f} ₫/{s['unit']}** (Có hỗ trợ chiết khấu sỉ theo thùng)."
-                for s in context["finished_goods"]
+                for s in fgs
             ])
             reply = (
                 f"🛍️ **Danh Mục Sản Phẩm Đang Phân Phối (Dành Cho Đại Lý & Khách Hàng):**\n\n"
@@ -273,140 +531,156 @@ def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "G
         else:
             items_str = "\n".join([
                 f"- **{s['product_name']}**: **{int(s['total_qty']):,}** {s['unit']} (Giá niêm yết: {float(s['selling_price']):,.0f} ₫)"
-                for s in context["finished_goods"]
+                for s in fgs
             ])
-            total_qty = sum(int(s['total_qty']) for s in context["finished_goods"])
+            total_qty = sum(int(s["total_qty"]) for s in fgs)
             reply = (
                 f"📊 **Báo cáo Tồn Kho Thành Phẩm Thực Tế (Real-Time ERP):**\n"
                 f"Tổng số lượng thành phẩm sẵn sàng xuất kho hiện tại là **{total_qty:,} đơn vị**:\n\n"
                 f"{items_str}\n\n"
                 f"💡 *Tất cả các lô hàng đều đạt chuẩn kiểm định an toàn ISO 22000 & HACCP.*"
             )
-        return {
-            "answer": reply,
-            "sources": ["finished_goods_inventory", "products"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
-        }
+        return {"answer": reply, "sources": ["finished_goods_inventory", "products"]}
 
-    # 2. Tra cứu tồn kho nguyên vật liệu
-    if "MATERIALS" in allowed and (any(k in q for k in mat_keywords) or ("nguyên" in q and "liệu" in q)):
+    if intent == "MATERIALS":
+        mats = context.get("materials") or []
         mats_str = "\n".join([
             f"- **{m['material_name']}**: **{float(m['current_stock']):,.1f}** {m['unit']} (Đơn giá nhập TB: {float(m.get('unit_cost') or 0):,.0f} ₫)"
-            for m in context["materials"]
+            for m in mats
         ])
         reply = (
             f"📦 **Tồn Kho Nguyên Vật Liệu Thời Gian Thực:**\n\n"
             f"{mats_str}\n\n"
             f"📌 *Hệ thống tự động đồng bộ số lượng khi Trưởng kho phê duyệt Phiếu yêu cầu xuất kho.*"
         )
-        return {
-            "answer": reply,
-            "sources": ["materials"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
-        }
+        return {"answer": reply, "sources": ["materials"]}
 
-    # 3. Tra cứu chính sách sỉ & đại lý B2B
-    if any(k in q for k in b2b_keywords):
-        reply = (
-            f"🤝 **Chính Sách Chiết Khấu Sỉ & Hợp Tác Đại Lý B2B:**\n"
-            f"• **Chiết Khấu Mua Sỉ Theo MOQ Thùng:** Khách hàng mua nguyên thùng (24 lọ yến, 12 lốc chai, 48 lon nước yến) được áp dụng giá sỉ giảm từ **10% – 18%** trực tiếp trên hóa đơn.\n"
-            f"• **Đại Lý Chính Thức (Agent VIP):** Hưởng bảng giá VIP cao nhất (giảm đến **22%**), được cấp hạn mức công nợ gối đầu 30 ngày (tối đa 50 - 300 triệu đồng tùy hạn mức tín dụng).\n"
-            f"• **Chính Sách Giao Hàng:** Miễn phí vận chuyển toàn quốc cho đơn sỉ từ 2 thùng trở lên, đổi trả 1-1 trong 7 ngày nếu lỗi tem niêm phong nhà máy."
-        )
-        return {
-            "answer": reply,
-            "sources": ["price_policies", "customers"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
-        }
-
-    # 4. Tư vấn công dụng sức khỏe & cách dùng
-    if any(k in q for k in health_keywords):
-        reply = (
-            f"🌿 **Cẩm Nang Sức Khỏe & Công Dụng Yến Sào - Cà Phê Đặc Sản:**\n"
-            f"• **Yến Lọ Chưng Đường Phèn (70ml):** Bổ phế khí, tái tạo sức đề kháng, phục hồi thể lực sau ốm dậy. Dùng tốt nhất lúc sáng sớm trước khi ăn hoặc tối trước khi ngủ 30 phút.\n"
-            f"• **Yến Chai Nguyên Chất (150ml):** Đậm đặc 18% tổ yến tươi, giàu collagen tự nhiên giúp chống lão hóa, da dẻ hồng hào.\n"
-            f"• **Nước Yến Lon (190ml):** Giải khát thanh nhiệt, tiện lợi uống lạnh sau khi chơi thể thao hoặc làm việc ngoài trời.\n"
-            f"• **Cháo Yến Thịt Bằm (50g):** Gạo ST25 thăng hoa kết hợp yến sào thật, chỉ cần 3 phút nước sôi là có bữa sáng ấm bụng đầy đủ vi chất.\n"
-            f"• **Cà Phê Phin Giấy Cầu Đất (15g):** 100% hạt Arabica & Robusta rang mộc, ủ 30 giây với nước 92°C cho hương thơm nồng nàn không say bốc."
-        )
-        return {
-            "answer": reply,
-            "sources": ["products"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
-        }
-
-    # 5. Phân tích doanh thu & bán chạy
-    if "FINANCE" in allowed and any(k in q for k in rev_keywords):
-        top_prod = context["finished_goods"][0]["product_name"] if context["finished_goods"] else "Yến Lọ Chưng Đường Phèn 70ml"
-        rev_val = context["total_revenue"] or 0
-        reply = (
-            f"📈 **Phân Tích Doanh Thu & Chỉ Số Bán Hàng (BI Insights):**\n"
-            f"- **Tổng doanh thu lũy kế:** **{rev_val:,.0f} ₫**\n"
-            f"- **Sản phẩm chủ lực bán chạy nhất:** **{top_prod}** (chiếm ~45% thị phần đơn hàng sỉ & lẻ).\n"
-            f"- **Tình trạng thanh toán:** Đang áp dụng chính sách gối đầu 30 ngày cho đối tác Đại lý B2B đạt hạn mức tín dụng."
-        )
-        return {
-            "answer": reply,
-            "sources": ["sales_orders", "dw.fact_sales"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
-        }
-
-    # 6. Tra cứu tiến độ sản xuất
-    if "PRODUCTION" in allowed and any(k in q for k in prod_keywords):
-        if context["production_orders"]:
+    if intent == "PRODUCTION_ORDERS":
+        pos = context.get("production_orders") or []
+        if pos:
             pos_str = "\n".join([
                 f"- Lệnh **{p['order_code']}** ({p['product_name']}): Số lượng {p['target_quantity']} - Trạng thái: **{p['status']}**"
-                for p in context["production_orders"]
+                for p in pos
             ])
             reply = f"🏭 **Các Lệnh Sản Xuất Đang Hoạt Động:**\n\n{pos_str}"
         else:
             reply = "🏭 Hiện tại không có lệnh sản xuất nào đang chạy dở dang. Toàn bộ các lô thành phẩm theo kế hoạch đã hoàn thành nhập kho."
-        return {
-            "answer": reply,
-            "sources": ["production_orders"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
-        }
+        return {"answer": reply, "sources": ["production_orders"]}
 
-    # 7. Tra cứu định mức BOM
-    if "BOM" in allowed and any(k in q for k in bom_keywords):
+    if intent == "BOM_RECIPES":
+        boms = context.get("bom_recipes") or []
         bom_str = "\n".join([
             f"- {b['product_name']}: {b['quantity_required']} {b['unit']} {b['material_name']}"
-            for b in context["bom_recipes"][:6]
+            for b in boms[:8]
         ])
         reply = (
             f"🥣 **Định Mức Sản Xuất Tiêu Chuẩn (BOM):**\n\n"
             f"{bom_str}\n\n"
             f"*(Định mức BOM được chuẩn hóa theo quy trình chế biến thanh trùng của Nhà máy Yến Sào Khánh Hòa & Cà Phê Cầu Đất)*"
         )
+        return {"answer": reply, "sources": ["bill_of_materials", "materials"]}
+
+    if intent == "KNOWLEDGE_B2B_POLICY":
+        chunks = knowledge_retriever.search(question, category="B2B_POLICY", top_k=3, min_score=0.1)
+        if not chunks:
+            chunks = knowledge_retriever.get_by_category("B2B_POLICY")
+        body = "\n".join([f"• {c['content']}" for c in chunks])
+        reply = f"🤝 **Chính Sách Chiết Khấu Sỉ & Hợp Tác Đại Lý B2B:**\n{body}"
+        return {"answer": reply, "sources": ["price_policies", "customers"]}
+
+    if intent == "KNOWLEDGE_HEALTH":
+        chunks = knowledge_retriever.search(question, category="PRODUCT_HEALTH", top_k=5, min_score=0.1)
+        # Nếu câu hỏi hỏi chung chung về nhiều sản phẩm, đảm bảo trả đủ các dòng liên quan
+        if len(chunks) < 2:
+            chunks = knowledge_retriever.get_by_category("PRODUCT_HEALTH")
+        body = "\n".join([f"• {c['content']}" for c in chunks])
+        reply = f"🌿 **Cẩm Nang Sức Khỏe & Công Dụng Yến Sào - Cà Phê Đặc Sản:**\n{body}"
+        return {"answer": reply, "sources": ["products"]}
+
+    return None
+
+
+def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "GIAM_DOC") -> Dict[str, Any]:
+    """
+    Hybrid Local RAG Engine:
+    - Phân loại ý định theo trọng số (Intent Scoring) + BM25 Knowledge Retrieval.
+    - Hỗ trợ Multi-Intent (khi hỏi kết hợp nhiều chủ đề như tồn kho + doanh thu).
+    - Tuân thủ nghiêm ngặt RBAC theo Role.
+    """
+    role = (role or "DAI_LY").upper()
+    policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
+    allowed = policy["allowed"]
+
+    ranked_intents = classify_erp_intents(question, allowed)
+    if ranked_intents:
+        top_score = ranked_intents[0][1]
+        # Chọn các intent có điểm cao (hỗ trợ tối đa 2 intent nếu người dùng hỏi ghép 2 vế)
+        selected_intents = [ranked_intents[0][0]]
+        if len(ranked_intents) > 1 and ranked_intents[1][1] >= 3.0:
+            selected_intents.append(ranked_intents[1][0])
+
+        answers: List[str] = []
+        sources: List[str] = []
+        for intent in selected_intents:
+            res = _execute_intent_retrieval(intent, question, context, role)
+            if res:
+                answers.append(res["answer"])
+                for s in res["sources"]:
+                    if s not in sources:
+                        sources.append(s)
+
+        if answers:
+            return {
+                "answer": "\n\n---\n\n".join(answers),
+                "sources": sources,
+                "model_used": "Hybrid RAG Engine (BM25 + Dynamic SQL)",
+            }
+
+    # Thử tìm tự do trong BM25 Knowledge Base nếu không khớp intent cố định
+    bm25_hits = knowledge_retriever.search(question, top_k=3, min_score=1.2)
+    if bm25_hits:
+        body = "\n".join([f"• {c['content']}" for c in bm25_hits])
+        sources = []
+        for c in bm25_hits:
+            for s in c.get("sources", []):
+                if s not in sources:
+                    sources.append(s)
         return {
-            "answer": reply,
-            "sources": ["bill_of_materials", "materials"],
-            "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
+            "answer": f"📚 **Thông Tin Liên Quan Từ Tri Thức Hệ Thống:**\n{body}",
+            "sources": sources or ["knowledge_base"],
+            "model_used": "Hybrid RAG Engine (BM25 Knowledge Base)",
         }
 
-    # Fallback mặc định theo Role
+    # Fallback mặc định theo Role khi câu hỏi quá chung chung
     role_title = policy["title"]
     if role in ["ADMIN", "GIAM_DOC"]:
-        total_fg_qty = sum(int(s['total_qty']) for s in context["finished_goods"])
-        rev_val = context.get('total_revenue') or 0
+        total_fg_qty = sum(int(s["total_qty"]) for s in context.get("finished_goods", []))
+        rev_val = context.get("total_revenue") or 0
+        dealers = context.get("top_dealers") or []
+        top_dealer_note = (
+            f"• **Đại Lý Dẫn Đầu:** **{dealers[0]['customer_name']}** ({float(dealers[0]['total_sales']):,.0f} ₫).\n"
+            if dealers and float(dealers[0].get("total_sales") or 0) > 0
+            else ""
+        )
         reply = (
             f"🤖 **Trợ Lý AI Doanh Nghiệp (Dành Cho {role_title}):**\n"
-            f"Tôi đã tổng hợp các chỉ số trọng yếu từ Cơ sở dữ liệu CSDL ERP:\n"
+            f"Tôi chưa xác định rõ ý định cụ thể từ câu hỏi, dưới đây là tóm tắt các chỉ số trọng yếu từ CSDL ERP:\n"
             f"• **Kho Thành Phẩm:** Sẵn sàng **{total_fg_qty:,}** đơn vị thành phẩm xuất xưởng.\n"
-            f"• **Kho Nguyên Vật Liệu:** Có đủ {len(context['materials'])} nhóm nguyên vật liệu chính.\n"
-            f"• **Doanh Thu Lũy Kế:** Đạt **{rev_val:,.0f} ₫**.\n\n"
-            f"👉 Bạn có thể hỏi: *'trong kho có gì'*, *'tiến độ lệnh sản xuất'*, hoặc *'phân tích doanh thu'*!"
+            f"• **Kho Nguyên Vật Liệu:** Có đủ {len(context.get('materials', []))} nhóm nguyên vật liệu chính.\n"
+            f"• **Doanh Thu Hoạt Động:** Đạt **{rev_val:,.0f} ₫**.\n"
+            f"{top_dealer_note}\n"
+            f"👉 Bạn có thể hỏi: *'đại lý có doanh số nhiều nhất'*, *'trong kho có gì'*, *'tiến độ lệnh sản xuất'*, hoặc *'sản phẩm bán chạy'*!"
         )
     elif role == "QUAN_LY_KHO":
-        total_fg_qty = sum(int(s['total_qty']) for s in context["finished_goods"])
+        total_fg_qty = sum(int(s["total_qty"]) for s in context.get("finished_goods", []))
         reply = (
             f"🤖 **Trợ Lý AI Phân Hệ Kho (Dành Cho {role_title}):**\n"
             f"• **Kho Thành Phẩm:** **{total_fg_qty:,}** đơn vị hàng có sẵn.\n"
-            f"• **Kho Nguyên Vật Liệu:** Đang theo dõi {len(context['materials'])} danh mục NVL.\n\n"
+            f"• **Kho Nguyên Vật Liệu:** Đang theo dõi {len(context.get('materials', []))} danh mục NVL.\n\n"
             f"👉 Bạn có thể hỏi: *'trong kho có gì'*, *'kiểm tra tồn kho nguyên vật liệu'*, hoặc *'hàng nào sắp hết'*."
         )
     elif role == "QUAN_DOC_SAN_XUAT":
-        pos_cnt = len(context["production_orders"])
+        pos_cnt = len(context.get("production_orders", []))
         reply = (
             f"🤖 **Trợ Lý AI Quản Đốc Sản Xuất (Dành Cho {role_title}):**\n"
             f"• **Lệnh Sản Xuất Đang Chạy:** {pos_cnt} lệnh đang thực hiện.\n"
@@ -414,98 +688,220 @@ def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "G
             f"👉 Bạn có thể hỏi: *'lệnh sản xuất đang chạy'*, *'định mức yến lọ'*, hoặc *'tồn kho nguyên liệu cho mẻ tới'*."
         )
     elif role == "QUAN_LY_PHAN_PHOI":
-        total_fg_qty = sum(int(s['total_qty']) for s in context["finished_goods"])
+        total_fg_qty = sum(int(s["total_qty"]) for s in context.get("finished_goods", []))
         reply = (
             f"🤖 **Trợ Lý AI Kênh Phân Phối (Dành Cho {role_title}):**\n"
             f"• **Thành Phẩm Có Thể Giao:** **{total_fg_qty:,}** đơn vị hàng.\n"
-            f"• **Chính Sách Bán:** Sẵn sàng bảng giá sỉ thùng MOQ và hạn mức công nợ đại lý.\n\n"
-            f"👉 Bạn có thể hỏi: *'chính sách đại lý'*, *'hàng tồn sẵn sàng giao'*, hoặc *'kiểm tra đơn bán hàng'*."
+            f"• **Chính Sách & Đại Lý:** Sẵn sàng tra cứu doanh số đại lý, công nợ và chính sách sỉ MOQ.\n\n"
+            f"👉 Bạn có thể hỏi: *'đại lý có doanh số nhiều nhất'*, *'công nợ đại lý'*, hoặc *'chính sách đại lý'*."
         )
-    else: # DAI_LY
+    else:  # DAI_LY
         reply = (
             f"🤖 **Trợ Lý AI Đối Tác Đại Lý & Mua Hàng:**\n"
             f"Chào mừng bạn đến với Hệ thống Yến Sào Khánh Hòa & Cà Phê Cầu Đất!\n"
             f"• **Sản Phẩm:** Yến lọ chưng sẵn, Yến chai collagen, Nước yến lon, Cháo yến ST25, Cà phê phin giấy.\n"
             f"• **Ưu Đãi:** Chiết khấu sỉ theo thùng đến 18%, chính sách đại lý VIP đến 22%.\n\n"
-            f"👉 Bạn có thể hỏi: *'chính sách đại lý'*, *'công dụng yến lọ'*, hoặc *'sản phẩm bán chạy'*!"
+            f"👉 Bạn có thể hỏi: *'chính sách đại lý'*, *'công dụng yến lọ'*, hoặc *'giá sản phẩm'*!"
         )
 
     return {
         "answer": reply,
         "sources": ["finished_goods_inventory", "products"],
-        "model_used": "Semantic RAG Engine (Local CSDL Grounding)"
+        "model_used": "Hybrid RAG Engine (Local CSDL Grounding)",
     }
 
+
+# =============================================================================
+# GEMINI FUNCTION CALLING (TOOL CALLING) CÓ BỌC RBAC
+# =============================================================================
+
+def _get_allowed_tool_declarations(allowed: List[str]) -> List[Dict[str, Any]]:
+    """Khai báo các hàm Retriever mà Gemini được phép gọi tương ứng với quyền Role."""
+    tools: List[Dict[str, Any]] = []
+    if "CUSTOMERS" in allowed:
+        tools.append({
+            "name": "get_top_dealers_by_revenue",
+            "description": "Truy xuất danh sách các đại lý/khách hàng có doanh số cao nhất từ cơ sở dữ liệu bán hàng.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"limit": {"type": "INTEGER", "description": "Số lượng đại lý cần lấy (mặc định 5)."}},
+            },
+        })
+        tools.append({
+            "name": "get_dealer_debts",
+            "description": "Truy xuất tình hình công nợ hiện tại và hạn mức tín dụng của các đại lý.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        })
+    if "FINANCE" in allowed:
+        tools.append({
+            "name": "get_sales_revenue_summary",
+            "description": "Truy xuất tổng doanh thu đơn hàng thực tế và top sản phẩm bán chạy nhất.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        })
+    if "INVENTORY" in allowed or "PRODUCTS" in allowed:
+        tools.append({
+            "name": "get_finished_goods_inventory",
+            "description": "Truy xuất danh sách sản phẩm và số lượng tồn kho thành phẩm thực tế.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        })
+    if "MATERIALS" in allowed:
+        tools.append({
+            "name": "get_materials_inventory",
+            "description": "Truy xuất tồn kho nguyên vật liệu (tổ yến thô, đường phèn, bao bì...).",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        })
+    if "PRODUCTION" in allowed:
+        tools.append({
+            "name": "get_active_production_orders",
+            "description": "Truy xuất các lệnh sản xuất đang thực hiện hoặc chờ duyệt.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        })
+    if "BOM" in allowed:
+        tools.append({
+            "name": "get_bom_recipes",
+            "description": "Truy xuất định mức nguyên vật liệu tiêu chuẩn (BOM) của sản phẩm.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        })
+    tools.append({
+        "name": "search_knowledge_base",
+        "description": "Tìm kiếm chính sách chiết khấu đại lý B2B, giao hàng, đổi trả và công dụng sức khỏe sản phẩm.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {"query": {"type": "STRING", "description": "Từ khóa hoặc câu hỏi cần tìm."}},
+            "required": ["query"],
+        },
+    })
+    return tools
+
+
+def _execute_tool_call(name: str, args: Dict[str, Any], db, allowed: List[str]) -> Tuple[Any, List[str]]:
+    """Thực thi hàm Retriever theo tên tool với kiểm tra RBAC lần 2."""
+    if name == "get_top_dealers_by_revenue" and "CUSTOMERS" in allowed:
+        limit = int(args.get("limit") or 5)
+        return retrieve_top_dealers(db, limit=limit), ["customers", "sales_orders"]
+    if name == "get_dealer_debts" and "CUSTOMERS" in allowed:
+        return retrieve_dealer_debts(db, limit=10), ["customers"]
+    if name == "get_sales_revenue_summary" and "FINANCE" in allowed:
+        return {
+            "sales_summary": retrieve_sales_summary(db),
+            "top_products": retrieve_top_products(db, limit=5),
+        }, ["sales_orders", "sales_order_details"]
+    if name == "get_finished_goods_inventory" and ("INVENTORY" in allowed or "PRODUCTS" in allowed):
+        return retrieve_finished_goods(db), ["finished_goods_inventory", "products"]
+    if name == "get_materials_inventory" and "MATERIALS" in allowed:
+        return retrieve_materials(db), ["materials"]
+    if name == "get_active_production_orders" and "PRODUCTION" in allowed:
+        return retrieve_production_orders(db), ["production_orders"]
+    if name == "get_bom_recipes" and "BOM" in allowed:
+        return retrieve_bom_recipes(db, limit=12), ["bill_of_materials", "materials"]
+    if name == "search_knowledge_base":
+        q = str(args.get("query") or "")
+        hits = knowledge_retriever.search(q, top_k=4, min_score=0.1)
+        return [{"title": h["title"], "content": h["content"]} for h in hits], ["price_policies", "products"]
+    return {"error": "Tool không được phép hoặc không tồn tại."}, ["rbac_guardrail"]
+
+
+def _call_gemini_with_tools(
+    question: str,
+    system_instruction: str,
+    db,
+    allowed: List[str],
+) -> Optional[Tuple[str, List[str]]]:
+    """Thực thi vòng lặp Gemini Function Calling (tối đa 3 lượt) có theo dõi sources."""
+    tools = _get_allowed_tool_declarations(allowed)
+    contents: List[Dict[str, Any]] = [{"role": "user", "parts": [{"text": question}]}]
+    used_sources: List[str] = []
+
+    for _ in range(3):
+        payload: Dict[str, Any] = {
+            "contents": contents,
+            "tools": [{"functionDeclarations": tools}],
+            "system_instruction": {"parts": [{"text": system_instruction}]},
+            "generationConfig": {
+                "temperature": float(_AI_CONFIG.get("temperature", 0.3)),
+                "maxOutputTokens": 1024,
+            },
+        }
+        body = _post_gemini(payload, timeout=10.0)
+        if not body:
+            return None
+
+        candidates = body.get("candidates", [])
+        if not candidates:
+            return None
+
+        model_content = candidates[0].get("content", {})
+        parts = model_content.get("parts", [])
+        if not parts:
+            return None
+
+        function_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+        if not function_calls:
+            text_parts = [p["text"] for p in parts if "text" in p]
+            if text_parts:
+                return "\n".join(text_parts).strip(), used_sources
+            return None
+
+        contents.append({"role": "model", "parts": parts})
+        response_parts: List[Dict[str, Any]] = []
+        for fc in function_calls:
+            fn_name = fc.get("name", "")
+            fn_args = fc.get("args") or {}
+            tool_result, tool_sources = _execute_tool_call(fn_name, fn_args, db, allowed)
+            for s in tool_sources:
+                if s not in used_sources:
+                    used_sources.append(s)
+            response_parts.append({
+                "functionResponse": {
+                    "name": fn_name,
+                    "response": {"result": json.loads(json.dumps(tool_result, ensure_ascii=False, default=str))},
+                }
+            })
+        contents.append({"role": "user", "parts": response_parts})
+
+    return None
+
+
 def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str, Any]:
-    """Hàm trung tâm xử lý truy vấn AI Copilot cho ERP nội bộ với RAG Grounding và RBAC Guardrail"""
+    """Hàm trung tâm xử lý truy vấn AI Copilot cho ERP nội bộ với Hybrid RAG + RBAC Guardrail."""
     role = (user.get("role") if user else "DAI_LY") or "DAI_LY"
     role = role.upper()
-    
+
     # 1. Kiểm tra Guardrail RBAC (Nếu hỏi vượt quyền -> từ chối lịch sự)
     guardrail_res = check_role_guardrails(role, question)
     if guardrail_res:
         return guardrail_res
 
-    # 2. Xây dựng Context đã được lọc dữ liệu theo Role
-    context = build_erp_live_context(db, role)
     policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
+    allowed = policy["allowed"]
     role_title = policy["title"]
 
-    # 3. Thử gọi Gemini API nếu đã có key
+    # 2. Nếu có Gemini API Key -> dùng Gemini Function Calling + BM25 Knowledge Base
     if _AI_CONFIG.get("api_key", "").strip():
-        # Chuẩn bị context an toàn theo quyền
-        safe_context_payload = {
-            "user_role": role,
-            "role_title": role_title,
-            "products_catalog": [
-                {"product": s["product_name"], "price_vnd": float(s["selling_price"] or 0), "unit": s["unit"]}
-                for s in context["finished_goods"]
-            ]
-        }
-        if "INVENTORY" in policy["allowed"]:
-            safe_context_payload["finished_goods_inventory"] = [
-                {"product": s["product_name"], "stock": float(s["total_qty"] or 0), "unit": s["unit"]}
-                for s in context["finished_goods"]
-            ]
-        if "MATERIALS" in policy["allowed"]:
-            safe_context_payload["materials_inventory"] = [
-                {"material": m["material_name"], "stock": float(m["current_stock"] or 0), "unit": m["unit"]}
-                for m in context["materials"]
-            ]
-        if "PRODUCTION" in policy["allowed"]:
-            safe_context_payload["active_production_orders"] = context["production_orders"]
-        if "FINANCE" in policy["allowed"] and context.get("total_revenue") is not None:
-            safe_context_payload["total_revenue_vnd"] = float(context["total_revenue"])
-
-        context_str = json.dumps(safe_context_payload, ensure_ascii=False, default=str)
+        kb_hits = knowledge_retriever.search(question, top_k=3, min_score=0.3)
+        kb_context = "\n".join([f"- {h['title']}: {h['content']}" for h in kb_hits]) if kb_hits else "Không có."
 
         system_instruction = (
             f"Bạn là Trợ lý AI ERP thông minh phục vụ người dùng có vai trò: [{role_title}].\n"
-            "DƯỚI ĐÂY LÀ DỮ LIỆU CSDL THỜI GIAN THỰC (RAG GROUNDING) ĐƯỢC PHÂN QUYỀN CHO VAI TRÒ NÀY:\n"
-            f"{context_str}\n\n"
+            "Hãy chủ động gọi các công cụ (tools) được cấp để truy xuất dữ liệu thực tế từ CSDL ERP trước khi trả lời.\n"
+            f"Tài liệu tri thức liên quan (BM25):\n{kb_context}\n\n"
             "QUY TẮC AN TOÀN VÀ BẢO MẬT (RBAC):\n"
-            f"1. Chỉ trả lời dựa trên phạm vi dữ liệu được cung cấp ở trên. Tuyệt đối không bịa đặt hoặc phỏng đoán số liệu tài chính hay bí mật sản xuất nếu không có trong dữ liệu phân quyền.\n"
-            f"2. Nếu câu hỏi yêu cầu dữ liệu mà vai trò [{role_title}] không được phép xem (như hỏi doanh thu, công nợ người khác, hoặc công thức bí mật), hãy từ chối lịch sự và hướng dẫn liên hệ đúng bộ phận.\n"
-            "3. Trả lời bằng tiếng Việt thân thiện, rõ ràng, gạch đầu dòng các số liệu quan trọng.\n"
+            "1. Chỉ trả lời dựa trên dữ liệu thực tế từ tools hoặc tài liệu được cung cấp. Tuyệt đối không bịa đặt số liệu.\n"
+            f"2. Nếu câu hỏi yêu cầu dữ liệu ngoài phạm vi vai trò [{role_title}], hãy từ chối lịch sự.\n"
+            "3. Trả lời bằng tiếng Việt rõ ràng, súc tích, gạch đầu dòng các số liệu quan trọng.\n"
         )
 
-        gemini_text = call_gemini_api(question, system_instruction)
-        if gemini_text:
-            q_lower = question.lower()
-            sources = []
-            if any(k in q_lower for k in ["kho", "tồn", "thành phẩm", "hàng"]):
-                sources.append("finished_goods_inventory")
-            if any(k in q_lower for k in ["nguyên liệu", "vật tư", "yến", "đường"]) and "MATERIALS" in policy["allowed"]:
-                sources.append("materials")
-            if any(k in q_lower for k in ["doanh thu", "tiền", "bán"]) and "FINANCE" in policy["allowed"]:
-                sources.append("sales_orders")
-            if not sources:
-                sources = ["products"]
+        gemini_res = _call_gemini_with_tools(question, system_instruction, db, allowed)
+        if gemini_res:
+            gemini_text, tool_sources = gemini_res
+            if not tool_sources:
+                tool_sources = ["knowledge_base"] if kb_hits else ["products"]
             return {
                 "answer": gemini_text,
-                "sources": sources,
-                "model_used": "Gemini 1.5 Flash (Google AI Cloud)"
+                "sources": tool_sources,
+                "model_used": "Gemini 1.5 Flash (Tool-Calling Hybrid RAG)",
             }
 
-    # 4. Nếu không có key hoặc API lỗi -> sử dụng Semantic Fallback có kiểm soát RBAC
+    # 3. Offline / Fallback -> Hybrid Local RAG (Intent Scoring + Dynamic SQL + BM25)
+    context = build_erp_live_context(db, role)
     return semantic_erp_fallback(question, context, role)

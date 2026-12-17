@@ -1578,6 +1578,53 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         self.assertIn("paid_amount", cf[0])
         self.assertIn("risk_level", cf[0])
 
+    def test_v245_hybrid_rag_top_dealers_and_intent_routing(self):
+        """Version 2.4.5: Kiểm tra Hybrid RAG (BM25 + Dynamic SQL + Intent Scoring) trả lời đúng câu hỏi doanh số đại lý"""
+        from main import ai_chatbot, ChatQuery
+        from rag_knowledge import knowledge_retriever
+
+        # 1. Câu hỏi lỗi trước đây: 'đại lý có doanh số nhiều nhất hiện tại'
+        # Không được trả về Chính Sách Chiết Khấu B2B tĩnh mà phải trả bảng xếp hạng doanh số đại lý thật
+        res_top_dealer = ai_chatbot(ChatQuery(question="đại lý có doanh số nhiều nhất hiện tại", role="GIAM_DOC"))
+        self.assertFalse(res_top_dealer.get("denied", False))
+        self.assertNotIn("Chính Sách Chiết Khấu Sỉ", res_top_dealer["answer"])
+        self.assertIn("Đại lý", res_top_dealer["answer"])
+        self.assertIn("customers", res_top_dealer["sources"])
+        self.assertIn("sales_orders", res_top_dealer["sources"])
+
+        # 2. Câu hỏi không dấu vẫn phải nhận diện đúng intent
+        res_no_accent = ai_chatbot(ChatQuery(question="dai ly doanh so cao nhat", role="QUAN_LY_PHAN_PHOI"))
+        self.assertFalse(res_no_accent.get("denied", False))
+        self.assertNotIn("Chính Sách Chiết Khấu Sỉ", res_no_accent["answer"])
+        self.assertIn("customers", res_no_accent["sources"])
+
+        # 3. Câu hỏi về công nợ đại lý
+        res_debt = ai_chatbot(ChatQuery(question="tình hình công nợ đại lý hiện tại", role="GIAM_DOC"))
+        self.assertFalse(res_debt.get("denied", False))
+        self.assertIn("Công Nợ Đại Lý", res_debt["answer"])
+        self.assertIn("customers", res_debt["sources"])
+
+        # 4. Câu hỏi về sản phẩm bán chạy nhất (query từ sales_order_details)
+        res_top_prod = ai_chatbot(ChatQuery(question="sản phẩm bán chạy nhất hiện tại", role="GIAM_DOC"))
+        self.assertFalse(res_top_prod.get("denied", False))
+        self.assertIn("Top Sản Phẩm Bán Chạy", res_top_prod["answer"])
+        self.assertIn("sales_order_details", res_top_prod["sources"])
+
+        # 5. Multi-intent: hỏi cả tồn kho và doanh thu
+        res_multi = ai_chatbot(ChatQuery(question="Tổng quan tồn kho và doanh thu hiện tại", role="GIAM_DOC"))
+        self.assertFalse(res_multi.get("denied", False))
+        self.assertIn("finished_goods_inventory", res_multi["sources"])
+        self.assertIn("sales_orders", res_multi["sources"])
+
+        # 6. BM25 Knowledge Base retriever vẫn hoạt động chính xác cho câu hỏi chính sách B2B
+        kb_hits = knowledge_retriever.search("chính sách chiết khấu đại lý VIP MOQ", category="B2B_POLICY", top_k=2)
+        self.assertGreaterEqual(len(kb_hits), 1)
+        self.assertEqual(kb_hits[0]["category"], "B2B_POLICY")
+
+        # 7. Đại lý vẫn bị chặn bởi RBAC khi hỏi doanh số của các đại lý khác
+        res_dl_blocked = ai_chatbot(ChatQuery(question="đại lý có doanh số nhiều nhất hiện tại", role="DAI_LY"))
+        self.assertTrue(res_dl_blocked.get("denied", False))
+
 
 if __name__ == "__main__":
     unittest.main()
