@@ -29,6 +29,7 @@ env/
 *.egg-info/
 .chromadb/
 vector_store/
+*.joblib
 
 # Environment Variables & Secrets
 .env

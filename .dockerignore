@@ -24,7 +24,7 @@ database/*.db-shm
 
 # Non-runtime docs, release archives, external cloned tools & Windows binaries
 docs/
-erp_dataset_csv/
+backend/models/*.joblib
 Nop_Do_An_Tot_Nghiep/
 Nop_Do_An_Tot_Nghiep.zip
 safe-anything/

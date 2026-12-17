@@ -42,7 +42,33 @@ describe('Dashboard Wireframe Design UI Flow', () => {
       strategic_phases: [],
     })
     vi.spyOn(api, 'getCustomerFinancials').mockResolvedValue({ data: [] })
-    vi.spyOn(api, 'getStockDemandForecast').mockResolvedValue({ data: [] })
+    vi.spyOn(api, 'getStockDemandForecast').mockResolvedValue({
+      data: [
+        {
+          product_id: 1,
+          product_code: 'SP01',
+          product_name: 'Yến Lọ Chưng Đường Phèn 70ml',
+          unit: 'Lọ',
+          current_stock: 1000,
+          forecast_demand_30d: 12000,
+          projected_demand_30d: 12000,
+          difference: -11000,
+          gap_quantity: -11000,
+          days_of_supply: 2.5,
+          safety_stock: 1304,
+          reorder_point: 2493,
+          prediction_source: 'ML_HistGradientBoostingRegressor',
+          status: 'CRITICAL_SHORTAGE',
+          alert_level: 'CRITICAL_SHORTAGE',
+        },
+      ],
+      model_info: {
+        best_model: 'HistGradientBoostingRegressor',
+        framework: 'scikit-learn',
+        metrics: { mae: 2571.32, rmse: 3333.22, mape_pct: 14.84 },
+        data_source: { total_days: 731, date_range: '2024-01-01 -> 2025-12-31' },
+      },
+    })
   })
 
   it('renders 2x2 KPI cards, 6-month revenue vs net profit bar chart, pie share + stock table with AI comments, and preserves GD_09 & GD_07', async () => {
@@ -65,6 +91,10 @@ describe('Dashboard Wireframe Design UI Flow', () => {
     expect(screen.getByText(/Cần sản xuất bổ sung mặt hàng Yến Chai Nguyên Chất 150ml/i)).toBeInTheDocument()
 
     expect(screen.getByText(/AI Phân Tích Dự Báo Nhu Cầu Tiêu Thụ & Cảnh Báo Tồn Kho 30 Ngày/i)).toBeInTheDocument()
+    const modelMatches = await screen.findAllByText(/HistGradientBoostingRegressor/i)
+    expect(modelMatches.length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/14\.84%/i)).toBeInTheDocument()
+    expect(screen.getByText(/SS: 1\.304 \| ROP: 2\.493/i)).toBeInTheDocument()
     expect(screen.getByText(/Báo Cáo Lợi Nhuận Gộp & Bảng Theo Dõi Công Nợ Từng Khách Hàng/i)).toBeInTheDocument()
   })
 })

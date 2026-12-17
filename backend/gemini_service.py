@@ -168,9 +168,20 @@ def check_role_guardrails(role: str, question: str) -> Optional[Dict[str, Any]]:
     role = (role or "DAI_LY").upper()
     policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
     q_lower = question.lower().strip()
+    q_no_accent = _strip_accents(q_lower)
 
     for topic_name, keywords, contact_dept in policy["forbidden"]:
-        if any(k in q_lower for k in keywords):
+        matched = False
+        for k in keywords:
+            if k in q_lower:
+                matched = True
+                break
+            # Chỉ khớp không dấu với từ/cụm từ đủ dài (>= 4 ký tự) để tránh nhầm 'lỗ' -> 'lo' trong 'yến lọ'
+            k_na = _strip_accents(k)
+            if len(k_na) >= 4 and k_na in q_no_accent:
+                matched = True
+                break
+        if matched:
             role_title = policy["title"]
             message = (
                 f"🛡️ **Thông Báo Phân Quyền AI (RBAC Security Guardrail):**\n\n"
@@ -220,7 +231,7 @@ def retrieve_production_orders(db) -> List[Dict[str, Any]]:
         SELECT po.order_code, p.product_name, po.target_quantity, po.status
         FROM production_orders po
         JOIN products p ON po.product_id = p.product_id
-        WHERE po.status IN ('IN_PROGRESS', 'PENDING_APPROVAL', 'PENDING')
+        WHERE po.status IN ('IN_PROGRESS', 'PENDING_APPROVAL', 'PENDING', 'MATERIALS_APPROVED', 'PENDING_WAREHOUSE_RECEIPT')
         ORDER BY po.order_code DESC
     """)
 

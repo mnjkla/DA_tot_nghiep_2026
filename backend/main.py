@@ -13,6 +13,16 @@ from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+try:
+    from forecast_service import (
+        get_model_metadata as get_ml_forecast_metadata,
+        predict_product_30d_demand as ml_predict_product_30d_demand,
+        train_forecast_models as train_ml_forecast_models,
+    )
+    HAS_ML_FORECAST = True
+except Exception:
+    HAS_ML_FORECAST = False
+
 app = FastAPI(
     title="Hệ thống Quản trị Kinh doanh & Sản xuất Enterprise API",
     description="API Server cho Đồ án Tốt nghiệp SMB Management & AI Integration",
@@ -2368,7 +2378,9 @@ def get_bi_customer_financials(start_date: Optional[str] = None, end_date: Optio
 def get_bi_stock_demand_forecast():
     """
     AI Dự Báo Nhu Cầu & Tồn Kho 30 Ngày Tới (GD_09):
-    Đánh giá chi tiết tình trạng Thiếu/An Toàn/Dư thừa từng sản phẩm và đưa ra khuyến nghị AI hành động.
+    Sử dụng mô hình học máy scikit-learn (HistGradientBoostingRegressor / RandomForest / Ridge)
+    huấn luyện trên chuỗi 731 ngày + dữ liệu bán hàng thực tế, kèm fallback heuristic cho sản phẩm mới
+    và tính Tồn kho an toàn (SS) / Điểm đặt hàng lại (ROP).
     """
     with DBContext() as db:
         products = db.query("""
@@ -2396,6 +2408,25 @@ def get_bi_stock_demand_forecast():
         """)
         sold_map = {r["product_id"]: int(r["total_sold"]) for r in sold_rows}
 
+        # Chuỗi bán hàng thực tế 30 ngày gần nhất theo từng sản phẩm từ DB live
+        cutoff_30d = (date.today() - timedelta(days=29)).strftime("%Y-%m-%d 00:00:00")
+        recent_rows = db.query("""
+            SELECT sod.product_id, so.order_date, sod.quantity
+            FROM sales_order_details sod
+            JOIN sales_orders so ON sod.sales_order_id = so.sales_order_id
+            WHERE so.status = 'COMPLETED' AND so.order_date >= %s;
+        """, (cutoff_30d,))
+
+        recent_daily_map: Dict[int, Dict[str, float]] = {}
+        for rr in recent_rows:
+            pid_r = rr["product_id"]
+            day_str = str(rr["order_date"])[:10]
+            qty_r = float(rr["quantity"] or 0.0)
+            recent_daily_map.setdefault(pid_r, {})
+            recent_daily_map[pid_r][day_str] = recent_daily_map[pid_r].get(day_str, 0.0) + qty_r
+
+        day_keys_30d = [(date.today() - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(29, -1, -1)]
+
         baseline_demands = {
             1: 850,   # Yến Lọ 70ml
             2: 600,   # Yến Chai 150ml
@@ -2404,13 +2435,38 @@ def get_bi_stock_demand_forecast():
             5: 350,   # Cà Phê Phin Giấy
         }
 
+        model_info = get_ml_forecast_metadata() if HAS_ML_FORECAST else None
+
         forecast_data = []
         for p in products:
             pid = p["product_id"]
+            pcode = str(p["product_code"])
             cur_stock = stock_map.get(pid, 0)
             sold_qty = sold_map.get(pid, 0)
             base_d = baseline_demands.get(pid, 500)
-            forecast_demand = max(base_d, int(sold_qty * 1.25))
+            live_series_30d = [recent_daily_map.get(pid, {}).get(dk, 0.0) for dk in day_keys_30d]
+
+            if HAS_ML_FORECAST:
+                ml_res = ml_predict_product_30d_demand(
+                    product_code=pcode,
+                    live_recent_30d=live_series_30d,
+                    sold_qty_total=sold_qty,
+                    fallback_baseline=base_d,
+                )
+                forecast_demand = int(ml_res["forecast_demand_30d"])
+                safety_stock = int(ml_res["safety_stock"])
+                reorder_point = int(ml_res["reorder_point"])
+                lead_time_days = int(ml_res["lead_time_days"])
+                prediction_source = ml_res["prediction_source"]
+                inference_data_mode = ml_res["inference_data_mode"]
+            else:
+                forecast_demand = max(base_d, int(sold_qty * 1.25))
+                d_tb_est = forecast_demand / 30.0
+                safety_stock = int(round(1.65 * (d_tb_est * 0.35) * (3 ** 0.5)))
+                reorder_point = int(round(d_tb_est * 3 + safety_stock))
+                lead_time_days = 3
+                prediction_source = "HEURISTIC_FALLBACK"
+                inference_data_mode = "FALLBACK_NO_ML"
 
             diff = cur_stock - forecast_demand
             days_of_supply = round(cur_stock / (forecast_demand / 30.0), 1) if forecast_demand > 0 else 99.0
@@ -2454,6 +2510,11 @@ def get_bi_stock_demand_forecast():
                 "difference": diff,
                 "gap_quantity": diff,
                 "days_of_supply": days_of_supply,
+                "safety_stock": safety_stock,
+                "reorder_point": reorder_point,
+                "lead_time_days": lead_time_days,
+                "prediction_source": prediction_source,
+                "inference_data_mode": inference_data_mode,
                 "status": status,
                 "alert_level": alert_level,
                 "badge": badge,
@@ -2462,7 +2523,23 @@ def get_bi_stock_demand_forecast():
                 "action_needed": action_needed
             })
 
-        return {"data": forecast_data, "total": len(forecast_data)}
+        return {"data": forecast_data, "total": len(forecast_data), "model_info": model_info}
+
+
+@app.post("/api/bi/forecast/retrain")
+def retrain_bi_demand_forecast(authorization: Optional[str] = Header(default=None)):
+    """Huấn luyện lại mô hình máy học dự báo nhu cầu 30 ngày từ dữ liệu lịch sử (ADMIN / GIAM_DOC)."""
+    cur_user = extract_user_from_token(authorization)
+    if not cur_user or cur_user.get("role") not in ["ADMIN", "DEV", "GIAM_DOC"]:
+        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên / Ban Giám đốc mới có quyền huấn luyện lại mô hình dự báo.")
+    if not HAS_ML_FORECAST:
+        raise HTTPException(status_code=503, detail="Dịch vụ máy học forecast_service chưa khả dụng trong môi trường hiện tại.")
+    metadata = train_ml_forecast_models()
+    return {
+        "success": True,
+        "message": f"Đã huấn luyện lại thành công! Mô hình tốt nhất: {metadata['best_model']} (MAPE: {metadata['metrics']['mape_pct']}%).",
+        "model_info": metadata,
+    }
 
 class StrategyExecuteRequest(BaseModel):
     phase_code: str

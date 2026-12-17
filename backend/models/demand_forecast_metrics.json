@@ -1,0 +1,50 @@
+{
+  "trained_at": "2026-12-17 22:26:51",
+  "framework": "scikit-learn",
+  "horizon_days": 30,
+  "data_source": {
+    "primary_training_csv": "erp_dataset_csv/ (sales_orders.csv, sales_order_details.csv, products.csv)",
+    "date_range": "2024-01-01 -> 2025-12-31",
+    "total_days": 731,
+    "total_training_samples": 3355,
+    "train_samples": 2895,
+    "validation_samples": 460,
+    "validation_split_date": "2025-09-01",
+    "sku_count": 5
+  },
+  "best_model": "HistGradientBoostingRegressor",
+  "metrics": {
+    "mae": 2571.32,
+    "rmse": 3333.22,
+    "mape_pct": 14.84,
+    "r2": 0.5894
+  },
+  "model_comparison": [
+    {
+      "model_name": "HistGradientBoostingRegressor",
+      "mae": 2571.32,
+      "rmse": 3333.22,
+      "mape_pct": 14.84,
+      "r2": 0.5894
+    },
+    {
+      "model_name": "RandomForestRegressor",
+      "mae": 2572.08,
+      "rmse": 3349.52,
+      "mape_pct": 14.72,
+      "r2": 0.5854
+    },
+    {
+      "model_name": "Ridge",
+      "mae": 3705.0,
+      "rmse": 5236.32,
+      "mape_pct": 21.86,
+      "r2": -0.0132
+    }
+  ],
+  "inventory_formula": {
+    "service_level_z": 1.65,
+    "safety_stock": "Z * sigma_d * sqrt(lead_time_days)",
+    "reorder_point": "d_tb * lead_time_days + SS"
+  }
+}

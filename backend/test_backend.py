@@ -1621,9 +1621,15 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         self.assertGreaterEqual(len(kb_hits), 1)
         self.assertEqual(kb_hits[0]["category"], "B2B_POLICY")
 
-        # 7. Đại lý vẫn bị chặn bởi RBAC khi hỏi doanh số của các đại lý khác
+        # 7. Đại lý vẫn bị chặn bởi RBAC khi hỏi doanh số hoặc hỏi không dấu về lợi nhuận/BOM
         res_dl_blocked = ai_chatbot(ChatQuery(question="đại lý có doanh số nhiều nhất hiện tại", role="DAI_LY"))
         self.assertTrue(res_dl_blocked.get("denied", False))
+        res_dl_no_accent = ai_chatbot(ChatQuery(question="loi nhuan va dinh muc san xuat", role="DAI_LY"))
+        self.assertTrue(res_dl_no_accent.get("denied", False))
+
+        # 8. Quản lý kho hỏi 'tồn kho yến lọ' không bị nhầm với từ khóa 'lỗ'
+        res_kho_ok = ai_chatbot(ChatQuery(question="tồn kho yến lọ hiện tại", role="QUAN_LY_KHO"))
+        self.assertFalse(res_kho_ok.get("denied", False))
 
 
 if __name__ == "__main__":

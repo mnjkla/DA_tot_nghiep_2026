@@ -35,9 +35,10 @@ RUN pip install -r requirements.txt
 COPY backend/ ./backend/
 COPY database/ ./database/
 COPY n8n/ ./n8n/
+COPY erp_dataset_csv/ ./erp_dataset_csv/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN python backend/setup_database.py
+RUN python backend/setup_database.py && python backend/forecast_service.py
 
 EXPOSE 8000
 

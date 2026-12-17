@@ -928,6 +928,38 @@ Phiên bản 2.4.0 hoàn thiện toàn diện quy trình nghiệp vụ & giao di
   - **Production Build (`vite build`):** Thành công (`0` lỗi).
   - **Chrome E2E Audit (`http://127.0.0.1:8000`):** 12 / 12 luồng màn hình qua 5 vai trò pass hoàn toàn (0 console errors, 0 HTTP ≥ 400).
 
+---
+
+# Changelog: Version 2.5.0
+**Date:** 2026-12-17
+
+## Overview
+Phiên bản 2.5.0 nâng cấp phân hệ **Dự báo nhu cầu & Cảnh báo tồn kho 30 ngày (`GD_09`)** từ công thức heuristic tĩnh sang **Mô hình Máy học chuỗi thời gian (`scikit-learn`)** huấn luyện trên 731 ngày dữ liệu lịch sử (`erp_dataset_csv/`), tích hợp tính **Tồn kho an toàn ($SS$)** và **Điểm đặt hàng lại ($ROP$)** theo thời gian thực, hỗ trợ huấn luyện lại từ Dashboard (`ADMIN`) và fallback tự động cho sản phẩm mới (cold-start).
+
+## Errors Found
+- API `GET /api/bi/stock-demand-forecast` trước đây chỉ dùng công thức heuristic `max(baseline_demands, sold_qty * 1.25)`, chưa học được tính mùa vụ kép (Tết / Trung Thu) và chưa xuất các chỉ số đánh giá mô hình (`MAE`, `RMSE`, `MAPE`) hay ngưỡng `SS / ROP` lên giao diện Dashboard.
+- Bảng `GD_09` trong `Dashboard.jsx` chưa hiển thị badge riêng cho trạng thái dư thừa `OVERSTOCK` (trước đó rơi vào nhánh `🟢 Đủ Hàng An Toàn`).
+
+## Fixes & Edits
+- **Mô-đun ML Dự báo ([backend/forecast_service.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/forecast_service.py)):**
+  - Nạp dữ liệu từ `erp_dataset_csv/` (`sales_orders.csv` 6.617 đơn, `sales_order_details.csv` 13.306 dòng, `products.csv` kèm `lead_time_days`) dựng lưới 731 ngày (`2024-01-01` → `2025-12-31`) × 5 SKU (`SP01`–`SP05`).
+  - Tạo 21 đặc trưng (SKU one-hot, lịch/mùa vụ Việt Nam `sin/cos`, `lag_1/7/14/30`, `rolling_mean_7/14/30`, `rolling_std_30`, `trend_ratio`) cho bài toán Direct 30-day Horizon (`target_next_30d`).
+  - Đối chứng 3 thuật toán `HistGradientBoostingRegressor`, `RandomForestRegressor` và `Ridge` trên tập hold-out thời gian (`>= 2025-09-01`); **`HistGradientBoostingRegressor`** đạt kết quả tốt nhất (`MAE = 2.571,32`, `RMSE = 3.333,22`, `MAPE = 14,84%`, `R² = 0,5894`), lưu artifact tại `backend/models/demand_forecast.joblib` và `demand_forecast_metrics.json`.
+  - Hỗ trợ tính `SS = Z * sigma_d * sqrt(L)` ($Z = 1,65$) và `ROP = d_tb * L + SS`, cùng fallback `HEURISTIC_FALLBACK` cho sản phẩm mới (`COLD_START`).
+- **Backend API & Dependencies ([backend/main.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/main.py), [backend/requirements.txt](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/requirements.txt)):**
+  - Nâng cấp `GET /api/bi/stock-demand-forecast` kết hợp tồn kho `finished_goods_inventory` và lịch sử bán 30 ngày gần nhất từ DB live (`PostgreSQL` / `SQLite WAL`), trả thêm `safety_stock`, `reorder_point`, `prediction_source` và `model_info`.
+  - Thêm endpoint `POST /api/bi/forecast/retrain` giới hạn quyền `ADMIN` / `GIAM_DOC` / `DEV`.
+- **Frontend Dashboard ([Dashboard.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Dashboard.jsx), [api.js](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/services/api.js)):**
+  - Hiển thị dải chỉ số mô hình (`best_model`, `MAE`, `RMSE`, `MAPE`, `total_days`), nút **Huấn luyện lại ML**, nhãn nguồn dự báo, chỉ số `SS | ROP` và badge `🔵 Dư Thừa Tồn Kho` cho `OVERSTOCK`.
+- **Nhật ký công nghệ & nguồn dữ liệu ([LOG_MO_HINH_DU_BAO_ML.md](file:///d:/Đồ%20Án%20tốt%20nghiệp/docs/bao_cao_do_an/LOG_MO_HINH_DU_BAO_ML.md)):** Ghi chi tiết stack thư viện, nguồn CSV/DB, 21 đặc trưng và bảng so sánh 3 mô hình.
+- **Kiểm thử & Đóng gói:**
+  - Backend ML Unit Tests ([test_forecast_ml.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_forecast_ml.py)): **4/4 tests PASSED**.
+  - Director E2E TDD ([test_director_e2e_tdd.py](file:///d:/Đồ%20Án%20tốt%20nghiệp/backend/test_director_e2e_tdd.py)): **1/1 E2E flow PASSED** (bao gồm fallback cold-start cho `e2e_pid`).
+  - Frontend Vitest ([Dashboard.test.jsx](file:///d:/Đồ%20Án%20tốt%20nghiệp/frontend/src/pages/Dashboard.test.jsx)): **8/8 test files (23/23 tests PASSED)**; Vite production build hoàn tất trong **1.38s**.
+
+## Next Steps
+- Khi triển khai thực tế tại doanh nghiệp nhiều năm dữ liệu, chạy `POST /api/bi/forecast/retrain` định kỳ qua n8n scheduler để cập nhật trọng số theo đơn hàng mới trong `dw.fact_sales`.
+
 
 
 

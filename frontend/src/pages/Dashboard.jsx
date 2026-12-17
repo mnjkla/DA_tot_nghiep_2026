@@ -143,6 +143,8 @@ export default function Dashboard({ addToast }) {
 
   // GD_09: Bảng AI Dự Báo Nhu Cầu & Tồn Kho 30 Ngày
   const [stockDemandForecast, setStockDemandForecast] = useState([])
+  const [forecastModelInfo, setForecastModelInfo] = useState(null)
+  const [retrainingModel, setRetrainingModel] = useState(false)
 
   const handleSyncN8nEtl = async () => {
     try {
@@ -188,7 +190,10 @@ export default function Dashboard({ addToast }) {
     if (api.getStockDemandForecast) {
       api
         .getStockDemandForecast()
-        .then((res) => setStockDemandForecast(res.data || []))
+        .then((res) => {
+          setStockDemandForecast(res.data || [])
+          setForecastModelInfo(res.model_info || null)
+        })
         .catch(() => {})
     }
   }
@@ -207,6 +212,21 @@ export default function Dashboard({ addToast }) {
     setStartDate('')
     setEndDate('')
     fetchDashboardData('', '')
+  }
+
+  const handleRetrainForecastModel = async () => {
+    if (!api.retrainDemandForecast) return
+    setRetrainingModel(true)
+    try {
+      const res = await api.retrainDemandForecast()
+      if (res.model_info) setForecastModelInfo(res.model_info)
+      addToast && addToast(res.message || 'Đã huấn luyện lại mô hình dự báo ML!', 'success')
+      fetchDashboardData()
+    } catch (err) {
+      addToast && addToast(err.message || 'Lỗi huấn luyện mô hình dự báo', 'error')
+    } finally {
+      setRetrainingModel(false)
+    }
   }
 
   const handleExecuteStrategy = async (phaseCode) => {
@@ -568,7 +588,7 @@ export default function Dashboard({ addToast }) {
 
       {/* GD_09: BẢNG AI PHÂN TÍCH DỰ BÁO NHU CẦU & CẢNH BÁO TỒN KHO 30 NGÀY */}
       <div className="card" style={{ marginBottom: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
           <div>
             <h3 style={{ fontSize: '1.08rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
               <Sparkles size={18} color="#10b981" />
@@ -578,11 +598,57 @@ export default function Dashboard({ addToast }) {
               Dự báo nhu cầu 30 ngày tới đối chiếu với tồn kho thực tế; đánh dấu màu Đỏ/Vàng/Xanh nổi bật giúp Giám Đốc và Thủ Kho nắm bắt kịp thời.
             </p>
           </div>
-          <Link to="/production" className="btn btn-outline" style={{ fontSize: '0.78rem', borderColor: '#10b981', color: '#34d399' }}>
-            <span>Chuyển Sang Kế Hoạch PO</span>
-            <ArrowUpRight size={14} />
-          </Link>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={handleRetrainForecastModel}
+              disabled={retrainingModel}
+              className="btn btn-outline"
+              style={{ fontSize: '0.78rem', borderColor: '#38bdf8', color: '#38bdf8' }}
+            >
+              <RotateCcw size={13} />
+              <span>{retrainingModel ? 'Đang huấn luyện...' : 'Huấn luyện lại ML'}</span>
+            </button>
+            <Link to="/production" className="btn btn-outline" style={{ fontSize: '0.78rem', borderColor: '#10b981', color: '#34d399' }}>
+              <span>Chuyển Sang Kế Hoạch PO</span>
+              <ArrowUpRight size={14} />
+            </Link>
+          </div>
         </div>
+
+        {forecastModelInfo && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 12,
+              alignItems: 'center',
+              padding: '8px 12px',
+              marginBottom: 14,
+              borderRadius: 8,
+              background: 'rgba(15, 23, 42, 0.55)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              fontSize: '0.78rem',
+              color: '#cbd5e1',
+            }}
+          >
+            <span>
+              <strong style={{ color: '#38bdf8' }}>Mô hình ML:</strong> {forecastModelInfo.best_model} ({forecastModelInfo.framework})
+            </span>
+            <span>
+              <strong style={{ color: '#10b981' }}>MAE:</strong> {Number(forecastModelInfo.metrics?.mae ?? 0).toLocaleString('vi-VN')}
+            </span>
+            <span>
+              <strong style={{ color: '#10b981' }}>RMSE:</strong> {Number(forecastModelInfo.metrics?.rmse ?? 0).toLocaleString('vi-VN')}
+            </span>
+            <span>
+              <strong style={{ color: '#f59e0b' }}>MAPE:</strong> {forecastModelInfo.metrics?.mape_pct ?? 0}%
+            </span>
+            <span style={{ color: '#94a3b8' }}>
+              Dữ liệu: {forecastModelInfo.data_source?.total_days} ngày ({forecastModelInfo.data_source?.date_range})
+            </span>
+          </div>
+        )}
 
         <div className="table-responsive">
           <table className="data-table">
@@ -621,13 +687,23 @@ export default function Dashboard({ addToast }) {
                         {Number(item.current_stock ?? 0).toLocaleString('vi-VN')} {unitLabel}
                       </td>
                       <td style={{ fontWeight: 700, color: '#38bdf8' }}>
-                        {demand30d.toLocaleString('vi-VN')} {unitLabel}
+                        <div>{demand30d.toLocaleString('vi-VN')} {unitLabel}</div>
+                        {item.prediction_source && (
+                          <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>
+                            {item.prediction_source === 'HEURISTIC_FALLBACK' ? 'Heuristic Fallback' : item.prediction_source.replace('ML_', 'ML: ')}
+                          </div>
+                        )}
                       </td>
                       <td style={{ fontWeight: 700, color: gapQty < 0 ? '#f43f5e' : '#10b981' }}>
                         {gapQty > 0 ? `+${gapQty.toLocaleString('vi-VN')}` : gapQty.toLocaleString('vi-VN')} {unitLabel}
                       </td>
                       <td style={{ fontWeight: 600, color: item.days_of_supply < 15 ? '#f43f5e' : '#cbd5e1' }}>
-                        {item.days_of_supply} ngày
+                        <div>{item.days_of_supply} ngày</div>
+                        {(item.safety_stock !== undefined || item.reorder_point !== undefined) && (
+                          <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>
+                            SS: {Number(item.safety_stock ?? 0).toLocaleString('vi-VN')} | ROP: {Number(item.reorder_point ?? 0).toLocaleString('vi-VN')}
+                          </div>
+                        )}
                       </td>
                       <td>
                         {isRed ? (
@@ -653,6 +729,18 @@ export default function Dashboard({ addToast }) {
                             }}
                           >
                             <AlertTriangle size={12} /> 🟡 Tồn Kho Cận Ngưỡng
+                          </span>
+                        ) : item.status === 'OVERSTOCK' ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: 'rgba(56,189,248,0.18)',
+                              color: '#38bdf8',
+                              border: '1px solid rgba(56,189,248,0.4)',
+                              fontWeight: 700,
+                            }}
+                          >
+                            🔵 Dư Thừa Tồn Kho
                           </span>
                         ) : (
                           <span className="badge badge-completed" style={{ fontWeight: 700 }}>

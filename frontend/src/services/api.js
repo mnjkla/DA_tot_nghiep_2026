@@ -354,6 +354,8 @@ export const api = {
   },
   getStockDemandForecast: () =>
     request('/api/bi/stock-demand-forecast'),
+  retrainDemandForecast: () =>
+    request('/api/bi/forecast/retrain', { method: 'POST' }),
   // PP_01: Chuyển đổi trạng thái kinh doanh Đang bán / Ngừng bán
   updateProductSellingStatus: (productId, isSelling) =>
     request(`/api/products/${productId}/selling-status`, {
