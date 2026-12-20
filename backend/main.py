@@ -2079,7 +2079,7 @@ def extract_user_from_token(token: Any) -> Optional[dict]:
 
 class AIConfigUpdateRequest(BaseModel):
     api_key: str
-    model: Optional[str] = "gemini-1.5-flash"
+    model: Optional[str] = "gemini-3.1-flash-lite"
 
 @app.get("/api/system/ai-config")
 def get_ai_config():
@@ -2089,7 +2089,7 @@ def get_ai_config():
 @app.post("/api/system/ai-config")
 def update_ai_config(req: AIConfigUpdateRequest):
     """Cập nhật Gemini API Key và Model từ giao diện quản trị"""
-    res = update_gemini_config(req.api_key, req.model or "gemini-1.5-flash")
+    res = update_gemini_config(req.api_key, req.model or "gemini-3.1-flash-lite")
     return {
         "success": True,
         "message": "Đã cập nhật cấu hình Google Gemini AI thành công!",
@@ -3289,6 +3289,8 @@ def ai_sales_chat(query: SalesChatQuery):
                 suggested_products.append(_build_card(p, qty=2, badge_note="Đề xuất nổi bật"))
 
         # Nếu có Gemini API Key và câu hỏi không phải tra cứu SO cụ thể, cho Gemini tối ưu lời tư vấn tự nhiên hơn
+        used_gemini = False
+        active_runtime_model = None
         if not so_match and "tra cứu đơn" not in msg:
             gemini_cfg = get_gemini_config()
             if gemini_cfg.get("gemini_configured"):
@@ -3304,12 +3306,14 @@ def ai_sales_chat(query: SalesChatQuery):
                 llm_reply = call_gemini_api(query.message, sys_prompt)
                 if llm_reply:
                     reply = llm_reply
+                    used_gemini = True
+                    active_runtime_model = gemini_cfg.get("runtime_model") or gemini_cfg.get("active_model")
 
     return {
         "reply": reply,
         "suggested_products": suggested_products,
         "customer_type": query.customer_type,
-        "model_used": "Gemini 1.5 Flash (Google AI)" if get_gemini_config().get("gemini_configured") else "Semantic Store Engine"
+        "model_used": f"Google Gemini ({active_runtime_model})" if used_gemini else "Semantic Store Engine"
     }
 
 

@@ -35,7 +35,7 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
   const [aiModalOpen, setAiModalOpen] = useState(false)
   const [aiConfig, setAiConfig] = useState(null)
   const [apiKeyInput, setApiKeyInput] = useState('')
-  const [aiModelInput, setAiModelInput] = useState('gemini-1.5-flash')
+  const [aiModelInput, setAiModelInput] = useState('gemini-3.1-flash-lite')
   const [savingAI, setSavingAI] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
 
@@ -45,7 +45,8 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
       .getAIConfig()
       .then((cfg) => {
         setAiConfig(cfg)
-        if (cfg.active_model) setAiModelInput(cfg.active_model)
+        const resolved = cfg.runtime_model || cfg.active_model
+        if (resolved) setAiModelInput(resolved)
       })
       .catch(() => {})
   }
@@ -627,9 +628,10 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
                     onChange={(e) => setAiModelInput(e.target.value)}
                     style={{ height: 40, fontSize: '0.85rem' }}
                   >
-                    <option value="gemini-1.5-flash">Google Gemini 1.5 Flash (Khuyên dùng - Nhanh, chuẩn xác, tối ưu đồ án)</option>
-                    <option value="gemini-2.0-flash">Google Gemini 2.0 Flash (Phiên bản mới nhất)</option>
-                    <option value="gemini-1.5-pro">Google Gemini 1.5 Pro (Suy luận sâu)</option>
+                    <option value="gemini-3.1-flash-lite">Google Gemini 3.1 Flash-Lite (Khuyên dùng - Nhanh, ổn định)</option>
+                    <option value="gemini-flash-lite-latest">Google Gemini Flash-Lite Latest (Tự cập nhật mới nhất)</option>
+                    <option value="gemini-3-flash-preview">Google Gemini 3 Flash Preview (Suy luận sâu)</option>
+                    <option value="gemini-pro-latest">Google Gemini Pro Latest (Tác vụ phức tạp)</option>
                   </select>
                 </div>
 

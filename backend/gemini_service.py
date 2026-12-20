@@ -11,12 +11,25 @@ except ImportError:
 
 # Load environment variable or config
 _CONFIG_FILE = os.path.join(os.path.dirname(__file__), ".ai_config.json")
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEPRECATED_MODEL_FALLBACKS = {
+    "gemini-1.5-flash": "gemini-3.1-flash-lite",
+    "gemini-1.5-pro": "gemini-pro-latest",
+    "gemini-2.0-flash": "gemini-3.1-flash-lite",
+    "gemini-2.5-flash": "gemini-3.1-flash-lite",
+}
+
+
+def _resolve_runtime_model(model_name: Optional[str]) -> str:
+    """Ánh xạ các model Gemini cũ đã ngừng phục vụ sang model v1beta đang hoạt động."""
+    raw = (model_name or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    return DEPRECATED_MODEL_FALLBACKS.get(raw, raw)
 
 
 def _load_stored_config() -> dict:
     default_cfg = {
         "api_key": os.getenv("GEMINI_API_KEY", ""),
-        "model": "gemini-1.5-flash",
+        "model": DEFAULT_GEMINI_MODEL,
         "temperature": 0.3,
     }
     if os.path.isfile(_CONFIG_FILE):
@@ -26,6 +39,7 @@ def _load_stored_config() -> dict:
                 default_cfg.update(saved)
         except Exception:
             pass
+    default_cfg["model"] = _resolve_runtime_model(default_cfg.get("model"))
     return default_cfg
 
 
@@ -38,15 +52,16 @@ def get_gemini_config() -> dict:
     masked_key = f"{key_str[:6]}...{key_str[-4:]}" if len(key_str) > 10 else ("***" if key_str else "")
     return {
         "gemini_configured": has_key,
-        "active_model": _AI_CONFIG.get("model", "gemini-1.5-flash"),
+        "active_model": _AI_CONFIG.get("model", DEFAULT_GEMINI_MODEL),
+        "runtime_model": _resolve_runtime_model(_AI_CONFIG.get("model")),
         "masked_key": masked_key,
         "engine_mode": "GEMINI_CLOUD_AI" if has_key else "HYBRID_RAG_LOCAL",
     }
 
 
-def update_gemini_config(api_key: str, model: str = "gemini-1.5-flash") -> dict:
+def update_gemini_config(api_key: str, model: str = DEFAULT_GEMINI_MODEL) -> dict:
     _AI_CONFIG["api_key"] = (api_key or "").strip()
-    _AI_CONFIG["model"] = model or "gemini-1.5-flash"
+    _AI_CONFIG["model"] = (model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     try:
         with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(_AI_CONFIG, f, ensure_ascii=False, indent=2)
@@ -60,7 +75,7 @@ def _post_gemini(payload: Dict[str, Any], timeout: float = 10.0) -> Optional[Dic
     api_key = _AI_CONFIG.get("api_key", "").strip()
     if not api_key:
         return None
-    model = _AI_CONFIG.get("model", "gemini-1.5-flash")
+    model = _resolve_runtime_model(_AI_CONFIG.get("model"))
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
 
     try:
@@ -907,10 +922,11 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
             gemini_text, tool_sources = gemini_res
             if not tool_sources:
                 tool_sources = ["knowledge_base"] if kb_hits else ["products"]
+            runtime_model = _resolve_runtime_model(_AI_CONFIG.get("model"))
             return {
                 "answer": gemini_text,
                 "sources": tool_sources,
-                "model_used": "Gemini 1.5 Flash (Tool-Calling Hybrid RAG)",
+                "model_used": f"Google Gemini ({runtime_model} Tool-Calling Hybrid RAG)",
             }
 
     # 3. Offline / Fallback -> Hybrid Local RAG (Intent Scoring + Dynamic SQL + BM25)

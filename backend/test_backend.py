@@ -558,11 +558,17 @@ class TestVersion140RBACAndGeoPersonalizationAndAI(unittest.TestCase):
             self.assertTrue(up_res["success"])
             self.assertTrue(up_res["gemini_configured"])
             self.assertEqual(up_res["active_model"], "gemini-1.5-flash")
+            self.assertEqual(up_res["runtime_model"], "gemini-3.1-flash-lite")
+
+            # Storefront chat khi Gemini mock key thất bại phải báo đúng model_used là Semantic Store Engine
+            from main import ai_sales_chat, SalesChatQuery
+            sc = ai_sales_chat(SalesChatQuery(message="tư vấn yến lọ 70ml", customer_type="RETAIL"))
+            self.assertEqual(sc["model_used"], "Semantic Store Engine")
         finally:
             if orig_data is not None:
-                update_ai_config(AIConfigUpdateRequest(api_key=orig_data.get("api_key", ""), model=orig_data.get("model", "gemini-1.5-flash")))
+                update_ai_config(AIConfigUpdateRequest(api_key=orig_data.get("api_key", ""), model=orig_data.get("model", "gemini-3.1-flash-lite")))
             else:
-                update_ai_config(AIConfigUpdateRequest(api_key="", model="gemini-1.5-flash"))
+                update_ai_config(AIConfigUpdateRequest(api_key="", model="gemini-3.1-flash-lite"))
 
 
 class TestCanonicalDatabaseSeam(unittest.TestCase):
