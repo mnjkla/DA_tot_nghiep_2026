@@ -25,6 +25,12 @@ describe('API Service Layer (Seam 1)', () => {
       headers: expect.objectContaining({ 'Content-Type': 'application/json' })
     }))
     expect(result).toEqual(mockData)
+
+    await api.getDashboardStats('2026-12-01', '2026-12-20')
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/dashboard/stats?start_date=2026-12-01&end_date=2026-12-20',
+      expect.any(Object)
+    )
   })
 
   it('createProductionOrder posts payload to /api/production-orders', async () => {

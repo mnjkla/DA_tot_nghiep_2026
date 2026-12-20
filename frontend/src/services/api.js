@@ -51,7 +51,13 @@ export const api = {
     }),
 
   // 1. Dashboard & AI 1-Year Profit Forecast
-  getDashboardStats: () => request('/api/dashboard/stats'),
+  getDashboardStats: (startDate = '', endDate = '') => {
+    const params = new URLSearchParams()
+    if (startDate) params.set('start_date', startDate)
+    if (endDate) params.set('end_date', endDate)
+    const qs = params.toString()
+    return request(`/api/dashboard/stats${qs ? `?${qs}` : ''}`)
+  },
   getProfitForecast: () => request('/api/bi/profit-forecast'),
   executeAIStrategy: (phaseCode) =>
     request('/api/bi/execute-strategy', {
@@ -349,8 +355,11 @@ export const api = {
       body: JSON.stringify(data),
     }),
   getCustomerFinancials: (startDate = '', endDate = '') => {
-    const qs = startDate && endDate ? `?start_date=${startDate}&end_date=${endDate}` : ''
-    return request(`/api/bi/customer-financials${qs}`)
+    const params = new URLSearchParams()
+    if (startDate) params.set('start_date', startDate)
+    if (endDate) params.set('end_date', endDate)
+    const qs = params.toString()
+    return request(`/api/bi/customer-financials${qs ? `?${qs}` : ''}`)
   },
   getStockDemandForecast: () =>
     request('/api/bi/stock-demand-forecast'),

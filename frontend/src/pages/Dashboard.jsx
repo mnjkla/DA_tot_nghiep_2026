@@ -178,10 +178,10 @@ export default function Dashboard({ addToast }) {
         .catch(() => {})
     }
 
-    // GD_07: Lợi nhuận & Công nợ khách hàng
+    // GD_07: Lợi nhuận & Công nợ khách hàng (đồng bộ theo bộ lọc ngày)
     if (api.getCustomerFinancials) {
       api
-        .getCustomerFinancials()
+        .getCustomerFinancials(filterStart, filterEnd)
         .then((res) => setCustomerFinancials(res.data || []))
         .catch(() => {})
     }
@@ -204,6 +204,10 @@ export default function Dashboard({ addToast }) {
 
   const handleApplyDateFilter = (e) => {
     e.preventDefault()
+    if (startDate && endDate && startDate > endDate) {
+      addToast && addToast('Ngày bắt đầu không được lớn hơn ngày kết thúc!', 'error')
+      return
+    }
     fetchDashboardData(startDate, endDate)
     addToast && addToast(`Đã lọc dữ liệu từ ${startDate || 'đầu kỳ'} đến ${endDate || 'hiện tại'}`, 'info')
   }
@@ -355,7 +359,9 @@ export default function Dashboard({ addToast }) {
       >
         <div>
           <div style={{ fontWeight: 800, fontSize: '1.02rem', color: '#f8fafc' }}>
-            Tháng {currentMonthNum} / {currentYearNum} - Tổng quan doanh nghiệp
+            {stats.filter_applied
+              ? `Tổng quan doanh nghiệp (${stats.filter_start || 'Đầu kỳ'} → ${stats.filter_end || 'Hiện tại'})`
+              : `Tháng ${currentMonthNum} / ${currentYearNum} - Tổng quan doanh nghiệp`}
           </div>
           <div style={{ fontSize: '0.78rem', color: '#38bdf8', marginTop: 3 }}>
             Thời gian cập nhật gần nhất: <strong>{stats.last_updated || `${nowObj.toLocaleDateString('vi-VN')}`}</strong>

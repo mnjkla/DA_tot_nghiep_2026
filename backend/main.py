@@ -1884,13 +1884,27 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
         try_promote_to_postgres()
     with DBContext() as db:
         is_pg = (db.mode == "POSTGRESQL")
-        # Doanh thu từ sales_orders hoàn thành (nếu chưa có đơn thì dùng baseline seed)
-        if start_date and end_date:
-            rev_rows = db.query("""
-                SELECT SUM(final_amount) as total_rev 
-                FROM sales_orders 
-                WHERE status IN ('COMPLETED', 'DELIVERED') AND order_date >= %s AND order_date <= %s;
-            """, (f"{start_date} 00:00:00", f"{end_date} 23:59:59"))
+        start_clean = (start_date or "").strip() or None
+        end_clean = (end_date or "").strip() or None
+        filter_applied = bool(start_clean or end_clean)
+
+        date_conds = []
+        date_params: List[Any] = []
+        if start_clean:
+            date_conds.append("order_date >= %s")
+            date_params.append(f"{start_clean} 00:00:00")
+        if end_clean:
+            date_conds.append("order_date <= %s")
+            date_params.append(f"{end_clean} 23:59:59")
+        date_sql_suffix = (" AND " + " AND ".join(date_conds)) if date_conds else ""
+
+        # Doanh thu từ sales_orders hoàn thành (khi có bộ lọc chỉ tính số liệu thực tế trong kỳ lọc)
+        if filter_applied:
+            rev_rows = db.query(f"""
+                SELECT COALESCE(SUM(final_amount), 0) as total_rev
+                FROM sales_orders
+                WHERE status IN ('COMPLETED', 'DELIVERED') {date_sql_suffix};
+            """, tuple(date_params))
             real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
             total_revenue = float(real_rev)
         else:
@@ -1917,7 +1931,7 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
         active_po = int(po_rows[0]["active_po"] or 0) if po_rows else 0
 
         # Đơn hàng cần xử lý & đơn cần sản xuất bổ sung
-        so_pending_cnt = int(db.query("SELECT COUNT(*) as cnt FROM sales_orders WHERE status IN ('NEW', 'CONFIRMED', 'SCHEDULED', 'SHIPPING')")[0]["cnt"] or 0)
+        so_pending_cnt = int(db.query(f"SELECT COUNT(*) as cnt FROM sales_orders WHERE status IN ('NEW', 'CONFIRMED', 'SCHEDULED', 'SHIPPING') {date_sql_suffix}", tuple(date_params))[0]["cnt"] or 0)
         dl_pending_cnt = int(db.query("SELECT COUNT(*) as cnt FROM dealer_purchase_requests WHERE status IN ('CHO_XU_LY', 'THIEU_HANG_CHO_SX', 'CHO_KHO_XUAT', 'DANG_GIAO_HANG')")[0]["cnt"] or 0)
         pending_orders_count = so_pending_cnt + dl_pending_cnt
 
@@ -1977,24 +1991,32 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
         rev_by_month_rows = db.query(f"""
             SELECT {month_expr} as ym, COALESCE(SUM(final_amount), 0) as rev
             FROM sales_orders
-            WHERE status IN ('COMPLETED', 'DELIVERED')
+            WHERE status IN ('COMPLETED', 'DELIVERED') {date_sql_suffix}
             GROUP BY {month_expr};
-        """)
+        """, tuple(date_params))
         rev_month_map = {r["ym"]: float(r["rev"] or 0.0) for r in rev_by_month_rows if r.get("ym")}
-        now_dt = datetime.now()
+        anchor_dt = datetime.now()
+        if end_clean:
+            try:
+                anchor_dt = datetime.strptime(end_clean[:10], "%Y-%m-%d")
+            except ValueError:
+                anchor_dt = datetime.now()
         baseline_m = [435.0, 460.0, 480.0, 590.0, 640.0, 485.0]
         recent_6m = []
         for idx, offset in enumerate(range(5, -1, -1)):
-            m_num = now_dt.month - offset
-            y_num = now_dt.year
+            m_num = anchor_dt.month - offset
+            y_num = anchor_dt.year
             while m_num <= 0:
                 m_num += 12
                 y_num -= 1
             ym_key = f"{y_num:04d}-{m_num:02d}"
             real_m_rev_m = round(rev_month_map.get(ym_key, 0.0) / 1000000.0, 1)
-            rev_val = real_m_rev_m if real_m_rev_m > 0 else baseline_m[idx]
-            if offset == 0:
-                rev_val = round(total_revenue / 1000000.0, 1)
+            if filter_applied:
+                rev_val = real_m_rev_m
+            else:
+                rev_val = real_m_rev_m if real_m_rev_m > 0 else baseline_m[idx]
+                if offset == 0:
+                    rev_val = round(total_revenue / 1000000.0, 1)
             profit_val = round(rev_val * 0.27, 1)
             recent_6m.append({
                 "month": f"T{m_num}/{y_num}",
@@ -2020,7 +2042,9 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
         "inventory_balance_status": balance_status,
         "inventory_ai_comment": ai_comment,
         "database_engine": ACTIVE_DB_MODE,
-        "filter_applied": bool(start_date and end_date)
+        "filter_applied": filter_applied,
+        "filter_start": start_clean,
+        "filter_end": end_clean
     }
 
 # =============================================================================
@@ -2311,11 +2335,15 @@ def get_bi_customer_financials(start_date: Optional[str] = None, end_date: Optio
             ORDER BY customer_id;
         """)
 
-        date_filter = ""
+        date_conds_cf = []
         params = []
-        if start_date and end_date:
-            date_filter = "AND so.order_date >= %s AND so.order_date <= %s"
-            params = [f"{start_date} 00:00:00", f"{end_date} 23:59:59"]
+        if start_date and start_date.strip():
+            date_conds_cf.append("so.order_date >= %s")
+            params.append(f"{start_date.strip()} 00:00:00")
+        if end_date and end_date.strip():
+            date_conds_cf.append("so.order_date <= %s")
+            params.append(f"{end_date.strip()} 23:59:59")
+        date_filter = ("AND " + " AND ".join(date_conds_cf)) if date_conds_cf else ""
 
         order_stats = db.query(f"""
             SELECT so.customer_id, 

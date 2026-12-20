@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Dashboard from './Dashboard'
 import { api } from '../services/api'
@@ -96,5 +96,54 @@ describe('Dashboard Wireframe Design UI Flow', () => {
     expect(screen.getByText(/14\.84%/i)).toBeInTheDocument()
     expect(screen.getByText(/SS: 1\.304 \| ROP: 2\.493/i)).toBeInTheDocument()
     expect(screen.getByText(/Báo Cáo Lợi Nhuận Gộp & Bảng Theo Dõi Công Nợ Từng Khách Hàng/i)).toBeInTheDocument()
+  })
+
+  it('applies date filter to both getDashboardStats and getCustomerFinancials and updates UI', async () => {
+    api.getDashboardStats
+      .mockResolvedValueOnce({
+        monthly_revenue: 485000000,
+        net_profit: 130950000,
+        pending_orders_count: 10,
+        shortage_orders_count: 2,
+        finished_goods_value: 600000000,
+        low_stock_products_count: 1,
+        recent_6m_revenue_profit: [],
+        inventory_share_breakdown: [],
+        filter_applied: false,
+      })
+      .mockResolvedValueOnce({
+        monthly_revenue: 61560000,
+        net_profit: 16621200,
+        pending_orders_count: 3,
+        shortage_orders_count: 1,
+        finished_goods_value: 600000000,
+        low_stock_products_count: 1,
+        recent_6m_revenue_profit: [{ month: 'T12/2026', revenue: 61.6, net_profit: 16.6 }],
+        inventory_share_breakdown: [],
+        filter_applied: true,
+        filter_start: '2026-12-01',
+        filter_end: '2026-12-20',
+      })
+
+    render(
+      <MemoryRouter>
+        <Dashboard addToast={vi.fn()} />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(/485\.000\.000 ₫/i)).toBeInTheDocument()
+
+    const dateInputs = document.querySelectorAll('input[type="date"]')
+    expect(dateInputs.length).toBe(2)
+    fireEvent.change(dateInputs[0], { target: { value: '2026-12-01' } })
+    fireEvent.change(dateInputs[1], { target: { value: '2026-12-20' } })
+    fireEvent.click(screen.getByRole('button', { name: /Lọc Dữ Liệu/i }))
+
+    await waitFor(() => {
+      expect(api.getDashboardStats).toHaveBeenCalledWith('2026-12-01', '2026-12-20')
+      expect(api.getCustomerFinancials).toHaveBeenCalledWith('2026-12-01', '2026-12-20')
+      expect(screen.getByText(/61\.560\.000 ₫/i)).toBeInTheDocument()
+      expect(screen.getByText(/2026-12-01 → 2026-12-20/i)).toBeInTheDocument()
+    })
   })
 })
