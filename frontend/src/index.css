@@ -645,8 +645,9 @@ html[data-theme='light'] .nav-link.active {
   padding: 20px;
 }
 
-.modal-content, .modal-box {
+.modal-content, .modal-box, .modal-card {
   background: var(--bg-card);
+  color: var(--text-main);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   width: 100%;
@@ -656,8 +657,10 @@ html[data-theme='light'] .nav-link.active {
   animation: modalScale 0.2s ease-out;
 }
 
-.modal-box {
+.modal-box, .modal-card {
   padding: 24px;
+  max-height: 90vh;
+  overflow-y: auto;
 }
 
 @keyframes modalScale {

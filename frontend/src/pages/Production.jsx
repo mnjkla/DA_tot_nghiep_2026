@@ -1334,26 +1334,28 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                   <div>Ngày bắt đầu: <strong>{String(detailOrder.start_time || '').slice(0, 10)}</strong></div>
                   <div>Deadline: <strong>{String(detailOrder.end_time || '').slice(0, 10)}</strong></div>
                 </div>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Nguyên Vật Liệu</th>
-                      <th>Định Mức/SP</th>
-                      <th>Tổng Cần Dùng</th>
-                      <th>Chi Phí Dự Kiến</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(detailOrder.bom_items || []).map((it) => (
-                      <tr key={it.material_id}>
-                        <td>{it.material_name}</td>
-                        <td>{it.quantity_required} {it.material_unit}</td>
-                        <td style={{ fontWeight: 700, color: '#fbbf24' }}>{Number(it.total_required_quantity).toLocaleString('vi-VN')} {it.material_unit}</td>
-                        <td>{Number(it.line_estimated_cost || 0).toLocaleString('vi-VN')} ₫</td>
+                <div className="table-responsive">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Nguyên Vật Liệu</th>
+                        <th>Định Mức/SP</th>
+                        <th>Tổng Cần Dùng</th>
+                        <th>Chi Phí Dự Kiến</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {(detailOrder.bom_items || []).map((it) => (
+                        <tr key={it.material_id}>
+                          <td>{it.material_name}</td>
+                          <td>{it.quantity_required} {it.material_unit}</td>
+                          <td style={{ fontWeight: 700, color: '#d97706' }}>{Number(it.total_required_quantity).toLocaleString('vi-VN')} {it.material_unit}</td>
+                          <td>{Number(it.line_estimated_cost || 0).toLocaleString('vi-VN')} ₫</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </div>
