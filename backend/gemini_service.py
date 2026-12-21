@@ -306,6 +306,18 @@ def retrieve_monthly_sales_summary(
         if is_pg
         else "strftime('%Y-%m', COALESCE(order_date, CURRENT_TIMESTAMP))"
     )
+    yr_expr = (
+        "CAST(EXTRACT(YEAR FROM COALESCE(order_date, CURRENT_TIMESTAMP)) AS INTEGER)"
+        if is_pg
+        else "CAST(strftime('%Y', COALESCE(order_date, CURRENT_TIMESTAMP)) AS INTEGER)"
+    )
+    avail_rows = db.query(
+        f"SELECT DISTINCT {yr_expr} AS yr FROM sales_orders WHERE status IN ('COMPLETED', 'DELIVERED') ORDER BY yr DESC"
+    )
+    available_years = [int(r["yr"]) for r in avail_rows if r.get("yr") is not None]
+    if year is None and available_years and target_year not in available_years:
+        target_year = available_years[0]
+
     rows = db.query(
         f"""
         SELECT {ym_expr} AS ym,
@@ -341,6 +353,7 @@ def retrieve_monthly_sales_summary(
 
     result: Dict[str, Any] = {
         "year": target_year,
+        "available_years": available_years,
         "monthly_breakdown": monthly_breakdown,
         "year_total_revenue": year_total_revenue,
         "year_total_orders": year_total_orders,
@@ -978,7 +991,7 @@ def _get_allowed_tool_declarations(allowed: List[str]) -> List[Dict[str, Any]]:
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "year": {"type": "INTEGER", "description": "Năm cần tra cứu (mặc định năm hiện tại)."},
+                    "year": {"type": "INTEGER", "description": f"Năm cần tra cứu (Mặc định năm hiện tại {datetime.now().year}; chỉ truyền nếu người dùng nêu rõ năm)."},
                     "month": {"type": "INTEGER", "description": "Tháng cụ thể (1-12) nếu hỏi riêng một tháng."},
                     "up_to_month": {"type": "INTEGER", "description": "Tháng kết thúc (1-12) nếu hỏi tổng doanh thu lũy kế từ tháng 1 tới tháng X (ví dụ: tới tháng 10 -> 10)."},
                 },
@@ -1134,6 +1147,9 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
         kb_hits = knowledge_retriever.search(question, top_k=3, min_score=0.3)
         kb_context = "\n".join([f"- {h['title']}: {h['content']}" for h in kb_hits]) if kb_hits else "Không có."
 
+        now_dt = datetime.now()
+        today_str = now_dt.strftime("%d/%m/%Y")
+        current_year = now_dt.year
         role_extra_rule = (
             "3. Vai trò Giám Đốc KHÔNG được phép xem số liệu lợi nhuận, lãi/lỗ hay giá vốn; nếu được hỏi phải từ chối lịch sự.\n"
             if role == "GIAM_DOC"
@@ -1141,7 +1157,10 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
         )
         system_instruction = (
             f"Bạn là Trợ lý AI ERP thông minh phục vụ người dùng có vai trò: [{role_title}].\n"
+            f"Ngày hiện tại của hệ thống là {today_str} (năm {current_year}).\n"
             "Hãy chủ động gọi các công cụ (tools) được cấp để truy xuất dữ liệu thực tế từ CSDL ERP trước khi trả lời.\n"
+            f"Khi gọi tool doanh thu theo tháng mà người dùng không nêu rõ năm (ví dụ: 'tháng 9', 'doanh thu tháng 11', 'tới tháng 10'), "
+            f"BẮT BUỘC dùng năm hiện tại {current_year} hoặc bỏ trống tham số year (tuyệt đối không tự đoán năm 2024).\n"
             f"Tài liệu tri thức liên quan (BM25):\n{kb_context}\n\n"
             "QUY TẮC AN TOÀN VÀ BẢO MẬT (RBAC):\n"
             "1. Chỉ trả lời dựa trên dữ liệu thực tế từ tools hoặc tài liệu được cung cấp. Tuyệt đối không bịa đặt số liệu.\n"
