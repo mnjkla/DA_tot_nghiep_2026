@@ -59,16 +59,16 @@ def seed_demo_2026_data(end_day: date | None = None) -> dict:
     start_day = date(today.year, 1, 1)
 
     with DBContext() as db:
-        # 1. Dọn dữ liệu DEMO26 cũ để đảm bảo idempotent
-        old_orders = db.query("SELECT sales_order_id FROM sales_orders WHERE order_code LIKE 'SO-DEMO26-%'")
+        # 1. Dọn dữ liệu DEMO26 cũ để đảm bảo idempotent (dùng %s để tương thích psycopg2 + SQLite)
+        old_orders = db.query("SELECT sales_order_id FROM sales_orders WHERE order_code LIKE %s", ("SO-DEMO26-%",))
         if old_orders:
             for row in old_orders:
                 soid = row["sales_order_id"]
                 db.execute("DELETE FROM payments WHERE sales_order_id = %s", (soid,))
                 db.execute("DELETE FROM sales_order_details WHERE sales_order_id = %s", (soid,))
-            db.execute("DELETE FROM sales_orders WHERE order_code LIKE 'SO-DEMO26-%'")
-        db.execute("DELETE FROM payments WHERE payment_code LIKE 'PAY-DEMO26-%'")
-        db.execute("DELETE FROM finished_goods_inventory WHERE lot_number LIKE 'LOT-DEMO26-%'")
+            db.execute("DELETE FROM sales_orders WHERE order_code LIKE %s", ("SO-DEMO26-%",))
+        db.execute("DELETE FROM payments WHERE payment_code LIKE %s", ("PAY-DEMO26-%",))
+        db.execute("DELETE FROM finished_goods_inventory WHERE lot_number LIKE %s", ("LOT-DEMO26-%",))
 
         products = db.query(
             "SELECT product_id, product_code, product_name, selling_price FROM products WHERE status = 'ACTIVE' ORDER BY product_id"
