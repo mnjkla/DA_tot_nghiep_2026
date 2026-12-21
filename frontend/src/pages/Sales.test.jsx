@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import Sales from './Sales'
 import { api } from '../services/api'
 
@@ -30,7 +31,11 @@ describe('Sales Module UI Flow (Seam 3)', () => {
 
     const addToastMock = vi.fn()
 
-    render(<Sales addToast={addToastMock} />)
+    render(
+      <MemoryRouter>
+        <Sales addToast={addToastMock} />
+      </MemoryRouter>
+    )
 
     await waitFor(() => {
       expect(screen.getByText('SO-2026-201')).toBeInTheDocument()

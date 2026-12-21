@@ -442,8 +442,15 @@ export default function Dashboard({ addToast }) {
             <div className="stat-value" style={{ color: '#10b981' }}>
               {Number(stats.monthly_revenue || 0).toLocaleString('vi-VN')} ₫
             </div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 4, fontWeight: 600 }}>
-              {Number(stats.completed_orders_count ?? 0)} đơn hoàn tất • TB/đơn: {Number(stats.avg_order_value ?? 0).toLocaleString('vi-VN')} ₫
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 4, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>{Number(stats.completed_orders_count ?? 0)} đơn hoàn tất • TB/đơn: {Number(stats.avg_order_value ?? 0).toLocaleString('vi-VN')} ₫</span>
+              <Link
+                to={`/sales?month=${(startDate || endDate || `${currentYearNum}-${String(currentMonthNum).padStart(2, '0')}`).slice(0, 7)}`}
+                style={{ color: '#0284c7', fontWeight: 700, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 2 }}
+              >
+                <span>Xem DS đơn hàng</span>
+                <ArrowUpRight size={13} />
+              </Link>
             </div>
           </div>
         </div>

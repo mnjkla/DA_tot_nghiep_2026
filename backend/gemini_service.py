@@ -134,15 +134,9 @@ ROLE_POLICIES = {
     },
     "GIAM_DOC": {
         "title": "Giám Đốc",
-        "description": "Xem báo cáo doanh thu, đơn hàng, kho, sản xuất và khách hàng (không bao gồm lợi nhuận & giá vốn)",
+        "description": "Toàn quyền xem báo cáo tài chính, doanh thu, lợi nhuận, doanh số, kho và sản xuất",
         "allowed": ["FINANCE", "INVENTORY", "MATERIALS", "PRODUCTION", "BOM", "CUSTOMERS", "PRODUCTS"],
-        "forbidden": [
-            (
-                "Lợi nhuận & Giá vốn tài chính",
-                ["lợi nhuận", "lãi ròng", "lãi gộp", "biên lợi nhuận", "lãi", "lỗ", "giá vốn", "profit"],
-                "Kế toán trưởng / Quản trị viên (ADMIN)",
-            ),
-        ],
+        "forbidden": [],
     },
     "QUAN_LY_KHO": {
         "title": "Quản Lý Kho",
@@ -634,7 +628,7 @@ def build_erp_live_context(db, role: str = "GIAM_DOC") -> Dict[str, Any]:
         context["production_orders"] = retrieve_production_orders(db)
 
     if "FINANCE" in allowed:
-        include_profit = (role == "ADMIN")
+        include_profit = (role in ("ADMIN", "DEV", "GIAM_DOC"))
         summary = retrieve_sales_summary(db, include_profit=include_profit)
         context["sales_summary"] = summary
         context["total_revenue"] = summary["settled_revenue"] or summary["active_revenue"]
@@ -818,7 +812,7 @@ def _execute_intent_retrieval(
         target_month = time_q.get("month")
         recent_n = time_q.get("recent_months")
         from_month = time_q.get("from_month") or 1
-        include_profit = (role == "ADMIN")
+        include_profit = (role in ("ADMIN", "DEV", "GIAM_DOC"))
 
         monthly_ctx = context.get("monthly_sales")
         if db is not None and (not monthly_ctx or monthly_ctx.get("year") != target_year):
@@ -1195,7 +1189,7 @@ def _get_allowed_tool_declarations(allowed: List[str], role: str = "DAI_LY") -> 
             "parameters": {"type": "OBJECT", "properties": {}},
         })
     if "FINANCE" in allowed:
-        is_admin = (role == "ADMIN")
+        is_admin = (role in ("ADMIN", "DEV", "GIAM_DOC"))
         profit_desc = (
             "và lợi nhuận ròng ước tính (~27% doanh thu, đồng bộ Dashboard)"
             if is_admin
@@ -1265,7 +1259,7 @@ def _execute_tool_call(name: str, args: Dict[str, Any], db, allowed: List[str], 
         return retrieve_dealer_debts(db, limit=10), ["customers"]
     if name == "get_sales_revenue_summary" and "FINANCE" in allowed:
         return {
-            "sales_summary": retrieve_sales_summary(db, include_profit=(role == "ADMIN")),
+            "sales_summary": retrieve_sales_summary(db, include_profit=(role in ("ADMIN", "DEV", "GIAM_DOC"))),
             "top_products": retrieve_top_products(db, limit=5),
         }, ["sales_orders", "sales_order_details"]
     if name == "get_monthly_sales_revenue" and "FINANCE" in allowed:
@@ -1276,7 +1270,7 @@ def _execute_tool_call(name: str, args: Dict[str, Any], db, allowed: List[str], 
             up_to_month=args.get("up_to_month"),
             recent_months=args.get("recent_months"),
             from_month=args.get("from_month"),
-            include_profit=(role == "ADMIN"),
+            include_profit=(role in ("ADMIN", "DEV", "GIAM_DOC")),
         ), ["sales_orders"]
     if name == "get_finished_goods_inventory" and ("INVENTORY" in allowed or "PRODUCTS" in allowed):
         return retrieve_finished_goods(db), ["finished_goods_inventory", "products"]
@@ -1387,11 +1381,6 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
         now_dt = datetime.now()
         today_str = now_dt.strftime("%d/%m/%Y")
         current_year = now_dt.year
-        role_extra_rule = (
-            "3. Vai trò Giám Đốc KHÔNG được phép xem số liệu lợi nhuận, lãi/lỗ hay giá vốn; nếu được hỏi phải từ chối lịch sự.\n"
-            if role == "GIAM_DOC"
-            else ""
-        )
         system_instruction = (
             f"Bạn là Trợ lý AI ERP thông minh phục vụ người dùng có vai trò: [{role_title}].\n"
             f"Ngày hiện tại của hệ thống là {today_str} (năm {current_year}).\n"
@@ -1403,8 +1392,7 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
             "QUY TẮC AN TOÀN VÀ BẢO MẬT (RBAC):\n"
             "1. Chỉ trả lời dựa trên dữ liệu thực tế từ tools hoặc tài liệu được cung cấp. Tuyệt đối không bịa đặt số liệu.\n"
             f"2. Nếu câu hỏi yêu cầu dữ liệu ngoài phạm vi vai trò [{role_title}], hãy từ chối lịch sự.\n"
-            f"{role_extra_rule}"
-            "4. Trả lời bằng tiếng Việt rõ ràng, súc tích, gạch đầu dòng các số liệu quan trọng.\n"
+            "3. Trả lời bằng tiếng Việt rõ ràng, súc tích, gạch đầu dòng các số liệu quan trọng.\n"
         )
 
         gemini_res = _call_gemini_with_tools(question, system_instruction, db, allowed, role=role, history=history)

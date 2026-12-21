@@ -1638,18 +1638,18 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         self.assertFalse(res_kho_ok.get("denied", False))
 
     def test_ai_monthly_revenue_and_director_profit_restriction(self):
-        """Kiểm tra truy vấn doanh thu theo tháng / lũy kế tới tháng 10 và chặn lợi nhuận đối với Giám đốc"""
+        """Kiểm tra truy vấn doanh thu/lợi nhuận theo tháng, 3 tháng gần nhất và quyền Giám đốc ngang Dev/Admin"""
         from main import ai_chatbot, ChatQuery
 
-        # 1. Giám đốc bị CHẶN khi hỏi về lợi nhuận, lãi ròng, giá vốn
+        # 1. Giám đốc có quyền ngang Dev/Admin: được phép hỏi lợi nhuận, lãi ròng, doanh số
         for q in [
             "Lợi nhuận tháng 10 là bao nhiêu?",
             "Doanh thu và lợi nhuận năm 2026",
-            "lai rong va gia von hien tai",
+            "lai rong thang 9 nam 2026",
         ]:
-            res_blocked = ai_chatbot(ChatQuery(question=q, role="GIAM_DOC"))
-            self.assertTrue(res_blocked.get("denied", False), f"Expected GIAM_DOC to be denied for: {q}")
-            self.assertIn("RBAC Security Guardrail", res_blocked["model_used"])
+            res_gd = ai_chatbot(ChatQuery(question=q, role="GIAM_DOC"))
+            self.assertFalse(res_gd.get("denied", False), f"Expected GIAM_DOC to be allowed for: {q}")
+            self.assertIn("Lợi nhuận ròng", res_gd["answer"])
 
         # 2. Admin vẫn được phép hỏi lợi nhuận / doanh thu (có số liệu Lợi nhuận ròng ước tính 27%)
         res_admin = ai_chatbot(ChatQuery(question="Tổng doanh thu và lợi nhuận ròng tháng 9 năm 2026", role="ADMIN"))

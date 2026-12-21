@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Plus,
   Send,
@@ -14,13 +15,19 @@ import {
   Layers,
   ArrowRight,
   ShieldCheck,
+  Filter,
+  Search,
 } from 'lucide-react'
 import { api } from '../services/api'
 import SortableHeader, { useTableSort, sortArrayByField } from '../components/SortableHeader'
 
 export default function Sales({ addToast, currentUser }) {
+  const [searchParams, setSearchParams] = useSearchParams()
   const isWarehouseRole = currentUser?.role === 'QUAN_LY_KHO' || currentUser?.role === 'WAREHOUSE_MANAGER'
   const [activeTab, setActiveTab] = useState(isWarehouseRole ? 'DEALER_REQUESTS' : 'ORDERS') // 'ORDERS' | 'DEALER_REQUESTS' | 'RETURNS'
+  const [filterMonth, setFilterMonth] = useState(() => searchParams.get('month') || '')
+  const [filterStatus, setFilterStatus] = useState('ALL')
+  const [searchOrderQuery, setSearchOrderQuery] = useState('')
   const [orders, setOrders] = useState([])
   const [customers, setCustomers] = useState([])
   const [products, setProducts] = useState([])
@@ -98,6 +105,40 @@ export default function Sales({ addToast, currentUser }) {
   useEffect(() => {
     fetchSalesData()
   }, [])
+
+  useEffect(() => {
+    const paramMonth = searchParams.get('month') || ''
+    if (paramMonth) {
+      setFilterMonth(paramMonth)
+      if (!isWarehouseRole) setActiveTab('ORDERS')
+    }
+  }, [searchParams])
+
+  const availableOrderMonths = Array.from(
+    new Set(
+      orders
+        .map((o) => String(o.order_date || '').slice(0, 7))
+        .filter((ym) => /^\d{4}-\d{2}$/.test(ym))
+    )
+  ).sort((a, b) => b.localeCompare(a))
+
+  const filteredOrders = orders.filter((o) => {
+    const ym = String(o.order_date || '').slice(0, 7)
+    if (filterMonth && ym !== filterMonth) return false
+    if (filterStatus !== 'ALL' && o.status !== filterStatus) return false
+    if (searchOrderQuery.trim()) {
+      const q = searchOrderQuery.trim().toLowerCase()
+      const matchCode = String(o.order_code || '').toLowerCase().includes(q)
+      const matchCust = String(o.customer_name || '').toLowerCase().includes(q)
+      const matchPhone = String(o.phone || '').toLowerCase().includes(q)
+      if (!matchCode && !matchCust && !matchPhone) return false
+    }
+    return true
+  })
+
+  const filteredOrdersRevenue = filteredOrders
+    .filter((o) => o.status !== 'CANCELLED')
+    .reduce((sum, o) => sum + Number(o.final_amount || 0), 0)
 
   const handleProductSelectChange = (pId) => {
     setProductId(pId)
@@ -387,6 +428,84 @@ export default function Sales({ addToast, currentUser }) {
           </div>
 
           <div className="card">
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Filter size={15} color="#10b981" />
+                  <select
+                    aria-label="Lọc đơn hàng theo tháng"
+                    className="form-select"
+                    style={{ width: 175, padding: '7px 10px', fontSize: '0.82rem' }}
+                    value={filterMonth}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setFilterMonth(val)
+                      if (val) {
+                        setSearchParams({ month: val })
+                      } else {
+                        setSearchParams({})
+                      }
+                    }}
+                  >
+                    <option value="">Tất cả các tháng</option>
+                    {availableOrderMonths.map((ym) => (
+                      <option key={ym} value={ym}>
+                        Tháng {ym.slice(5, 7)}/{ym.slice(0, 4)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <select
+                  aria-label="Lọc theo trạng thái đơn hàng"
+                  className="form-select"
+                  style={{ width: 165, padding: '7px 10px', fontSize: '0.82rem' }}
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                >
+                  <option value="ALL">Tất cả trạng thái</option>
+                  <option value="COMPLETED">COMPLETED (Hoàn tất)</option>
+                  <option value="DELIVERED">DELIVERED (Đã giao)</option>
+                  <option value="NEW">NEW (Mới)</option>
+                  <option value="CONFIRMED">CONFIRMED (Đã xác nhận)</option>
+                  <option value="SHIPPING">SHIPPING (Đang giao)</option>
+                  <option value="CANCELLED">CANCELLED (Đã hủy)</option>
+                </select>
+
+                <div style={{ position: 'relative' }}>
+                  <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ width: 210, padding: '7px 10px 7px 30px', fontSize: '0.82rem' }}
+                    placeholder="Tìm mã đơn, khách hàng..."
+                    value={searchOrderQuery}
+                    onChange={(e) => setSearchOrderQuery(e.target.value)}
+                  />
+                </div>
+
+                {(filterMonth || filterStatus !== 'ALL' || searchOrderQuery) && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-action"
+                    onClick={() => {
+                      setFilterMonth('')
+                      setFilterStatus('ALL')
+                      setSearchOrderQuery('')
+                      setSearchParams({})
+                    }}
+                  >
+                    <RotateCcw size={13} /> Đặt lại
+                  </button>
+                )}
+              </div>
+
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                Hiển thị <strong style={{ color: 'var(--text-main)' }}>{filteredOrders.length}</strong> / {orders.length} đơn • Tổng:{' '}
+                <strong style={{ color: '#10b981' }}>{filteredOrdersRevenue.toLocaleString('vi-VN')} ₫</strong>
+              </div>
+            </div>
+
             <div className="table-responsive">
               <table className="data-table">
                 <thead>
@@ -402,21 +521,24 @@ export default function Sales({ addToast, currentUser }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.length === 0 ? (
+                  {filteredOrders.length === 0 ? (
                     <tr>
                       <td colSpan="8" style={{ textAlign: 'center', color: '#94a3b8', padding: '32px 0' }}>
-                        {loading ? 'Đang tải dữ liệu...' : 'Chưa có đơn hàng nào.'}
+                        {loading ? 'Đang tải dữ liệu...' : 'Không có đơn hàng nào khớp bộ lọc.'}
                       </td>
                     </tr>
                   ) : (
-                    sortArrayByField(orders, orderSort).map((o) => {
+                    sortArrayByField(filteredOrders, orderSort).map((o) => {
                       const isStorefront = (o.order_code && o.order_code.startsWith('SO-STORE-')) || (o.channel_type === 'STOREFRONT')
                       const isWholesaleB2B = (o.notes && o.notes.includes('[STOREFRONT_WHOLESALE_B2B]')) || o.customer_type === 'AGENT'
                       const isWholesaleMoq = o.notes && o.notes.includes('[STOREFRONT_WHOLESALE_MOQ]')
 
                       return (
                         <tr key={o.sales_order_id}>
-                          <td style={{ fontWeight: 600, color: '#38bdf8' }}>{o.order_code}</td>
+                          <td>
+                            <div style={{ fontWeight: 600, color: '#0284c7' }}>{o.order_code}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>{String(o.order_date || '').slice(0, 10)}</div>
+                          </td>
                           <td>
                             {isStorefront ? (
                               <span
