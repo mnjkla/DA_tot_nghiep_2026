@@ -85,6 +85,11 @@ export default function Production({ addToast, currentUser, activeSectionProp })
     notes: '',
   })
 
+  // Modal Hủy Lệnh Sản Xuất (Bắt buộc nhập/chọn lý do hủy)
+  const [cancelOrderModal, setCancelOrderModal] = useState(null)
+  const [cancelReason, setCancelReason] = useState('Thay đổi kế hoạch sản xuất / đơn hàng')
+  const [returnMaterialsOnCancel, setReturnMaterialsOnCancel] = useState(true)
+
   // State Quản lý Sản phẩm (Thêm/Sửa)
   const [productModalOpen, setProductModalOpen] = useState(false)
   const [editingProduct, setEditingProduct] = useState(null)
@@ -229,11 +234,27 @@ export default function Production({ addToast, currentUser, activeSectionProp })
     }
   }
 
-  const handleCancelOrder = async (orderId) => {
-    if (!window.confirm('Bạn có chắc muốn HỦY lệnh sản xuất này? (NVL đã xuất sẽ được hoàn lại kho nếu có)')) return
+  const handleCancelOrder = (orderId, orderCode = '') => {
+    setCancelReason('Thay đổi kế hoạch sản xuất / đơn hàng')
+    setReturnMaterialsOnCancel(true)
+    setCancelOrderModal({ order_id: orderId, order_code: orderCode || `#${orderId}` })
+  }
+
+  const handleConfirmCancelOrder = async (e) => {
+    e.preventDefault()
+    if (!cancelOrderModal) return
+    const trimmed = cancelReason.trim()
+    if (!trimmed) {
+      addToast && addToast('Vui lòng nhập lý do hủy lệnh sản xuất!', 'error')
+      return
+    }
     try {
-      const res = await api.cancelProductionOrder(orderId, { reason: 'Hủy bởi Quản đốc SX', return_materials: true })
+      const res = await api.cancelProductionOrder(cancelOrderModal.order_id, {
+        reason: trimmed,
+        return_materials: returnMaterialsOnCancel,
+      })
       addToast && addToast(res.message, 'success')
+      setCancelOrderModal(null)
       fetchProductionData()
     } catch (err) {
       addToast && addToast(err.message, 'error')
@@ -1025,7 +1046,7 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                                   <Eye size={13} />
                                 </button>
                                 {o.status === 'PENDING' && (
-                                  <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id)}>
+                                  <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id, o.order_code)}>
                                     <XCircle size={13} /> Hủy
                                   </button>
                                 )}
@@ -1034,7 +1055,7 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                                     <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: '0.75rem' }} onClick={() => handleStartOrder(o.order_id)}>
                                       <Play size={13} /> Bắt đầu sản xuất
                                     </button>
-                                    <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id)}>
+                                    <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id, o.order_code)}>
                                       <XCircle size={13} /> Hủy
                                     </button>
                                   </>
@@ -1044,7 +1065,7 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                                     <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: '0.75rem' }} onClick={() => handleOpenInspectModal(o)}>
                                       <CheckCircle size={13} /> Hoàn Thành & Nghiệm Thu
                                     </button>
-                                    <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id)}>
+                                    <button type="button" className="btn btn-secondary" style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#fb7185' }} onClick={() => handleCancelOrder(o.order_id, o.order_code)}>
                                       <XCircle size={13} /> Hủy
                                     </button>
                                   </>
@@ -1522,6 +1543,79 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL HỦY LỆNH SẢN XUẤT (BẮT BUỘC CHỌN/NHẬP LÝ DO HỦY) */}
+      {cancelOrderModal && (
+        <div className="modal-overlay" onClick={() => setCancelOrderModal(null)}>
+          <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: '#f43f5e' }}>
+                Hủy Lệnh Sản Xuất {cancelOrderModal.order_code}
+              </h3>
+              <button type="button" className="btn btn-secondary btn-action" onClick={() => setCancelOrderModal(null)}>
+                Đóng
+              </button>
+            </div>
+            <form onSubmit={handleConfirmCancelOrder} className="modal-body">
+              <div className="form-group">
+                <label className="form-label">Chọn nhanh lý do hủy phổ biến</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {[
+                    'Thiếu nguyên vật liệu đầu vào',
+                    'Thay đổi kế hoạch sản xuất / đơn hàng',
+                    'Bảo trì / Sự cố dây chuyền xưởng',
+                    'Sai định mức BOM / Thông số lệnh',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="quick-chip"
+                      style={
+                        cancelReason === preset
+                          ? { borderColor: '#f43f5e', color: '#f43f5e', background: 'rgba(244, 63, 94, 0.12)' }
+                          : {}
+                      }
+                      onClick={() => setCancelReason(preset)}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Lý Do Hủy Lệnh (Bắt buộc) *</label>
+                <textarea
+                  className="form-textarea"
+                  rows={3}
+                  placeholder="Nhập chi tiết lý do hủy lệnh sản xuất..."
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  required
+                />
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={returnMaterialsOnCancel}
+                  onChange={(e) => setReturnMaterialsOnCancel(e.target.checked)}
+                />
+                <span>Tự động hoàn trả NVL đã xuất về kho (nếu có)</span>
+              </label>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setCancelOrderModal(null)}>
+                  Quay lại
+                </button>
+                <button type="submit" className="btn btn-primary" style={{ background: '#e11d48' }}>
+                  Xác Nhận Hủy Lệnh
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

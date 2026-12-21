@@ -7185,8 +7185,10 @@ class ProductionCancelRequest(BaseModel):
 
 @app.post("/api/production-orders/{order_id}/cancel")
 def cancel_production_order(order_id: int, req: Optional[ProductionCancelRequest] = None):
-    """Hủy lệnh sản xuất (nếu đã xuất NVL thì tự động hoàn trả lại tồn kho NVL)"""
-    reason_txt = (req.reason if req and req.reason else "Hủy lệnh sản xuất")
+    """Hủy lệnh sản xuất (bắt buộc có lý do, hoàn trả NVL nếu đã xuất và gửi thông báo)"""
+    reason_txt = (req.reason.strip() if req and req.reason is not None else "Hủy lệnh sản xuất theo yêu cầu Quản đốc")
+    if not reason_txt:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập lý do hủy lệnh sản xuất")
     return_mats = (req.return_materials if req else True)
     with DBContext() as db:
         orders = db.query("SELECT * FROM production_orders WHERE order_id = %s;", (order_id,))
@@ -7206,6 +7208,16 @@ def cancel_production_order(order_id: int, req: Optional[ProductionCancelRequest
 
         db.execute("UPDATE production_orders SET status = 'CANCELLED', notes = %s WHERE order_id = %s;", (reason_txt, order_id))
         db.execute("UPDATE material_requisitions SET status = 'REJECTED', reject_reason = %s WHERE prod_order_id = %s AND status != 'APPROVED';", (reason_txt, order_id))
+        db.execute(
+            """
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'WARNING', FALSE, 'ADMIN,GIAM_DOC,QUAN_DOC_SAN_XUAT,QUAN_LY_KHO');
+            """,
+            (
+                f"[Sản Xuất] Hủy Lệnh SX {order['order_code']}",
+                f"Lệnh sản xuất {order['order_code']} đã bị hủy. Lý do: {reason_txt}",
+            ),
+        )
 
     return {"success": True, "message": f"Đã hủy Lệnh SX {order['order_code']} thành công."}
 

@@ -19,12 +19,14 @@ import {
   RefreshCw,
   Sun,
   Moon,
+  ExternalLink,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../services/api'
 import AutomationAndTaxCenterModal from './AutomationAndTaxCenterModal'
 
 export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ thống', currentUser, onLogout }) {
+  const navigate = useNavigate()
   const isPostgres = dbEngine === 'POSTGRESQL'
   const [reconnecting, setReconnecting] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
@@ -57,6 +59,43 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
       // ignore
     }
   }, [theme])
+
+  const getNotificationRoute = (n) => {
+    const text = `${n?.title || ''} ${n?.message || ''}`.toLowerCase()
+    const role = currentUser?.role || 'ADMIN'
+    if (text.includes('lệnh sx') || text.includes('sản xuất') || text.includes('xưởng') || text.includes('po-')) {
+      return '/production'
+    }
+    if (text.includes('nguyên vật liệu') || text.includes('nvl') || text.includes('tồn kho') || text.includes('nhập kho') || text.includes('xuất kho') || text.includes('thiếu hàng') || text.includes('kho')) {
+      return '/inventory'
+    }
+    if (text.includes('đại lý') || text.includes('đơn hàng') || text.includes('đổi trả') || text.includes('công nợ') || text.includes('phân phối') || text.includes('so-')) {
+      if (role === 'DAI_LY') return '/dealer-portal?section=order'
+      return '/distribution'
+    }
+    if (text.includes('chiến dịch') || text.includes('flash sale')) {
+      return '/campaigns'
+    }
+    return '/'
+  }
+
+  const handleNotificationClick = async (n) => {
+    if (!n.is_read) {
+      try {
+        if (api.markNotificationsRead) {
+          await api.markNotificationsRead(n.notification_id, false)
+        }
+        setNotifications((prev) =>
+          prev.map((item) => (item.notification_id === n.notification_id ? { ...item, is_read: true } : item))
+        )
+        setUnreadCount((prev) => Math.max(0, prev - 1))
+      } catch {
+        // ignore
+      }
+    }
+    setNotiOpen(false)
+    navigate(getNotificationRoute(n))
+  }
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
@@ -434,37 +473,37 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
             }}
             onClick={() => setNotiOpen(false)}
           >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                position: 'fixed',
-                top: 68,
-                right: 24,
-                width: 390,
-                maxHeight: 460,
-                background: '#0f172a',
-                border: '1px solid rgba(16, 185, 129, 0.45)',
-                borderRadius: 14,
-                boxShadow: '0 20px 50px rgba(0, 0, 0, 0.78)',
-                display: 'flex',
-                flexDirection: 'column',
-                overflow: 'hidden',
-              }}
-            >
               <div
+                onClick={(e) => e.stopPropagation()}
                 style={{
-                  padding: '12px 16px',
-                  borderBottom: '1px solid var(--border-subtle)',
-                  background: 'rgba(30, 41, 59, 0.85)',
+                  position: 'fixed',
+                  top: 68,
+                  right: 24,
+                  width: 400,
+                  maxHeight: 480,
+                  background: 'var(--bg-surface)',
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  borderRadius: 14,
+                  boxShadow: 'var(--shadow-md)',
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
                 }}
               >
-                <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Bell size={15} color="#10b981" />
-                  <span>Trung Tâm Thông Báo & Cảnh Báo ({notifications.length})</span>
-                </div>
+                <div
+                  style={{
+                    padding: '12px 16px',
+                    borderBottom: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Bell size={15} color="#10b981" />
+                    <span>Trung Tâm Thông Báo & Cảnh Báo ({notifications.length})</span>
+                  </div>
                 <button
                   type="button"
                   onClick={handleMarkAllRead}
@@ -487,23 +526,29 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
 
               <div style={{ overflowY: 'auto', flex: 1, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {notifications.length === 0 ? (
-                  <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8', fontSize: '0.82rem' }}>
+                  <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.82rem' }}>
                     Chưa có thông báo mới.
                   </div>
                 ) : (
                   notifications.map((n) => (
-                    <div
+                    <button
+                      type="button"
                       key={n.notification_id}
+                      onClick={() => handleNotificationClick(n)}
                       style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        cursor: 'pointer',
                         padding: '10px 12px',
                         borderRadius: 10,
-                        background: n.is_read ? 'rgba(30, 41, 59, 0.4)' : 'rgba(16, 185, 129, 0.1)',
+                        background: n.is_read ? 'var(--bg-elevated)' : 'rgba(16, 185, 129, 0.12)',
                         border:
                           n.severity === 'CRITICAL'
                             ? '1px solid rgba(239, 68, 68, 0.45)'
                             : n.is_read
-                            ? '1px solid rgba(255, 255, 255, 0.06)'
+                            ? '1px solid var(--border-subtle)'
                             : '1px solid rgba(16, 185, 129, 0.35)',
+                        transition: 'transform 0.15s ease, border-color 0.15s ease',
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -511,19 +556,23 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
                           style={{
                             fontWeight: 700,
                             fontSize: '0.82rem',
-                            color: n.severity === 'CRITICAL' ? '#f87171' : '#f8fafc',
+                            color: n.severity === 'CRITICAL' ? '#ef4444' : 'var(--text-main)',
                           }}
                         >
                           {n.title}
                         </span>
-                        <span style={{ fontSize: '0.68rem', color: '#64748b', flexShrink: 0 }}>
+                        <span style={{ fontSize: '0.68rem', color: 'var(--text-dim)', flexShrink: 0 }}>
                           {String(n.created_at || '').slice(11, 19)}
                         </span>
                       </div>
-                      <div style={{ fontSize: '0.77rem', color: '#cbd5e1', marginTop: 4, lineHeight: 1.4 }}>
+                      <div style={{ fontSize: '0.77rem', color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.4 }}>
                         {n.message}
                       </div>
-                    </div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 6, fontSize: '0.71rem', fontWeight: 600, color: 'var(--primary)' }}>
+                        <span>Mở phân hệ liên quan</span>
+                        <ExternalLink size={11} />
+                      </div>
+                    </button>
                   ))
                 )}
               </div>
