@@ -114,7 +114,15 @@ export const api = {
   getCustomers: (staffUserId = null) =>
     request('/api/customers' + (staffUserId ? `?staff_user_id=${staffUserId}` : '')),
   getFinishedGoods: () => request('/api/inventory/finished-goods'),
-  getSalesOrders: () => request('/api/sales-orders'),
+  getSalesOrders: (params = {}) => {
+    const qs = new URLSearchParams()
+    if (params.staff_user_id) qs.set('staff_user_id', params.staff_user_id)
+    if (params.customer_id) qs.set('customer_id', params.customer_id)
+    if (params.start_date) qs.set('start_date', params.start_date)
+    if (params.end_date) qs.set('end_date', params.end_date)
+    const queryStr = qs.toString()
+    return request(queryStr ? `/api/sales-orders?${queryStr}` : '/api/sales-orders')
+  },
   createSalesOrder: (data) =>
     request('/api/sales-orders', {
       method: 'POST',
@@ -499,6 +507,12 @@ export const api = {
     request(`/api/customers/${customerId}/discount`, {
       method: 'PUT',
       body: JSON.stringify({ discount_rate: discountRate }),
+    }),
+  getPricePolicies: () => request('/api/price-policies'),
+  updatePricePolicy: (policyId, data) =>
+    request(`/api/price-policies/${policyId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
     }),
   getCustomerPurchaseHistory: (customerId) =>
     request(`/api/customers/${customerId}/purchase-history`),

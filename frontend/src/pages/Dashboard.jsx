@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import {
   DollarSign,
@@ -147,6 +147,8 @@ export default function Dashboard({ addToast }) {
   const [stockDemandForecast, setStockDemandForecast] = useState([])
   const [forecastModelInfo, setForecastModelInfo] = useState(null)
   const [retrainingModel, setRetrainingModel] = useState(false)
+  const [selectedDealerModal, setSelectedDealerModal] = useState(null)
+  const dealerSectionRef = useRef(null)
 
   const handleSyncN8nEtl = async () => {
     try {
@@ -234,7 +236,32 @@ export default function Dashboard({ addToast }) {
     setStartDate(start)
     setEndDate(end)
     fetchDashboardData(start, end)
-    addToast && addToast(`Đang xem doanh thu Tháng ${mNum}/${yNum} (${start} → ${end})`, 'info')
+    addToast && addToast(`Đang xem doanh thu & đơn hàng theo đại lý Tháng ${mNum}/${yNum} (${start} → ${end})`, 'info')
+    setTimeout(() => {
+      dealerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 150)
+  }
+
+  const handleOpenDealerOrders = async (cf) => {
+    setSelectedDealerModal({
+      customer_id: cf.customer_id,
+      customer_code: cf.customer_code,
+      customer_name: cf.customer_name,
+      orders: [],
+      loading: true,
+    })
+    try {
+      const res = await api.getSalesOrders({
+        customer_id: cf.customer_id,
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
+      })
+      setSelectedDealerModal((prev) =>
+        prev ? { ...prev, orders: res?.data || [], loading: false } : null
+      )
+    } catch {
+      setSelectedDealerModal((prev) => (prev ? { ...prev, orders: [], loading: false } : null))
+    }
   }
 
   const handleRetrainForecastModel = async () => {
@@ -823,15 +850,20 @@ export default function Dashboard({ addToast }) {
       </div>
 
       {/* GD_07: BẢNG THEO DÕI LỢI NHUẬN GỘP & CÔNG NỢ TỪNG KHÁCH HÀNG / ĐẠI LÝ */}
-      <div className="card" style={{ marginBottom: 28 }}>
+      <div className="card" ref={dealerSectionRef} style={{ marginBottom: 28 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <h3 style={{ fontSize: '1.08rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <h3 style={{ fontSize: '1.08rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <DollarSign size={18} color="#f59e0b" />
               <span>Báo Cáo Lợi Nhuận Gộp & Bảng Theo Dõi Công Nợ Từng Khách Hàng (GD_07)</span>
+              {(startDate || endDate) && (
+                <span className="badge badge-progress" style={{ fontSize: '0.72rem' }}>
+                  Đang lọc: {startDate || '...'} – {endDate || '...'}
+                </span>
+              )}
             </h3>
-            <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: 2 }}>
-              Phản ánh đúng chênh lệch Doanh thu - Chi phí vốn NVL; công nợ hiển thị chính xác số tiền đã thu và còn nợ của từng đại lý.
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 2 }}>
+              Phản ánh đúng chênh lệch Doanh thu - Chi phí vốn NVL; bấm vào từng đại lý để xem danh sách đơn hàng chi tiết trong kỳ.
             </p>
           </div>
 
@@ -881,9 +913,17 @@ export default function Dashboard({ addToast }) {
                   const marginPct = Number(cf.gross_margin_pct ?? cf.margin_pct ?? 0)
                   const paidAmt = Number(cf.paid_amount ?? 0)
                   return (
-                    <tr key={cf.customer_id}>
-                      <td style={{ fontWeight: 700, color: '#38bdf8' }}>{cf.customer_code}</td>
-                      <td style={{ fontWeight: 600 }}>{cf.customer_name}</td>
+                    <tr
+                      key={cf.customer_id}
+                      onClick={() => handleOpenDealerOrders(cf)}
+                      style={{ cursor: 'pointer' }}
+                      title={`Bấm để xem danh sách đơn hàng của ${cf.customer_name}`}
+                    >
+                      <td style={{ fontWeight: 700, color: '#0284c7' }}>{cf.customer_code}</td>
+                      <td style={{ fontWeight: 600 }}>
+                        <div>{cf.customer_name}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--primary)', fontWeight: 600 }}>Bấm để xem đơn hàng →</div>
+                      </td>
                       <td style={{ fontWeight: 700, color: '#f8fafc' }}>
                         {totalSales.toLocaleString('vi-VN')} ₫
                       </td>
@@ -1108,6 +1148,65 @@ export default function Dashboard({ addToast }) {
         initialTab={centerModalTab}
         onDataImported={fetchDashboardData}
       />
+
+      {selectedDealerModal && (
+        <div className="modal-overlay" onClick={() => setSelectedDealerModal(null)}>
+          <div className="modal-card" style={{ maxWidth: 780 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800 }}>
+                  Đơn Hàng Của {selectedDealerModal.customer_name} ({selectedDealerModal.customer_code})
+                </h3>
+                <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  {startDate || endDate ? `Kỳ lọc: ${startDate || '...'} → ${endDate || '...'}` : 'Tất cả thời gian'}
+                </p>
+              </div>
+              <button type="button" className="btn btn-secondary btn-action" onClick={() => setSelectedDealerModal(null)}>
+                Đóng
+              </button>
+            </div>
+
+            {selectedDealerModal.loading ? (
+              <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)' }}>Đang tải danh sách đơn hàng...</div>
+            ) : selectedDealerModal.orders.length === 0 ? (
+              <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)' }}>
+                Không có đơn hàng nào của đại lý này trong kỳ đang chọn.
+              </div>
+            ) : (
+              <div className="table-responsive">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Mã Đơn</th>
+                      <th>Ngày Đặt</th>
+                      <th>Trạng Thái</th>
+                      <th>Tổng Tiền</th>
+                      <th>Ghi Chú</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedDealerModal.orders.map((ord) => (
+                      <tr key={ord.sales_order_id}>
+                        <td style={{ fontWeight: 700, color: '#0284c7' }}>{ord.order_code}</td>
+                        <td>{String(ord.order_date || '').slice(0, 10)}</td>
+                        <td>
+                          <span className={`badge ${ord.status === 'COMPLETED' || ord.status === 'DELIVERED' ? 'badge-completed' : 'badge-pending'}`}>
+                            {ord.status}
+                          </span>
+                        </td>
+                        <td style={{ fontWeight: 700, color: '#059669' }}>
+                          {Number(ord.final_amount || 0).toLocaleString('vi-VN')} ₫
+                        </td>
+                        <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{ord.notes || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

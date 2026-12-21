@@ -1069,10 +1069,26 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                                 </div>
                               )}
                             </td>
-                            <td><span className={`badge ${st.cls}`}>{st.label}</span></td>
+                            <td>
+                              <span className={`badge ${st.cls}`}>{st.label}</span>
+                              {o.status === 'CANCELLED' && (o.reject_reason || o.notes) && (
+                                <div style={{ fontSize: '0.73rem', color: '#e11d48', marginTop: 4, maxWidth: 210, lineHeight: 1.35 }}>
+                                  Lý do: {o.reject_reason || o.notes}
+                                </div>
+                              )}
+                            </td>
                             <td>
                               {o.requisition_status === 'APPROVED' ? (
                                 <span className="badge badge-emerald">Đã cấp NVL</span>
+                              ) : o.requisition_status === 'REJECTED' ? (
+                                <div>
+                                  <span className="badge badge-rose">Từ chối cấp NVL</span>
+                                  {o.reject_reason && (
+                                    <div style={{ fontSize: '0.72rem', color: '#e11d48', marginTop: 3, maxWidth: 190, lineHeight: 1.3 }}>
+                                      Lý do: {o.reject_reason}
+                                    </div>
+                                  )}
+                                </div>
                               ) : o.requisition_status === 'CHO_BO_SUNG_NVL' ? (
                                 <span className="badge badge-amber">Hẹn bổ sung ({o.promised_restock_date || 'Chờ'})</span>
                               ) : (
@@ -1367,12 +1383,28 @@ export default function Production({ addToast, currentUser, activeSectionProp })
               <div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14, fontSize: '0.85rem' }}>
                   <div>Sản phẩm: <strong>{detailOrder.product_name}</strong></div>
-                  <div>Phiên bản BOM: <strong>{detailOrder.bom_version}</strong></div>
-                  <div>Xưởng phụ trách: <strong>{detailOrder.workshop_name}</strong></div>
+                  <div>Phiên bản BOM: <strong>{detailOrder.bom_version || 'BOM chuẩn'}</strong></div>
+                  <div>Xưởng phụ trách: <strong>{detailOrder.workshop_name || 'Xưởng chính'}</strong></div>
                   <div>SL Kế hoạch: <strong>{detailOrder.target_quantity} {detailOrder.unit}</strong></div>
-                  <div>Ngày bắt đầu: <strong>{String(detailOrder.start_time || '').slice(0, 10)}</strong></div>
-                  <div>Deadline: <strong>{String(detailOrder.end_time || '').slice(0, 10)}</strong></div>
+                  <div>Ngày bắt đầu: <strong>{String(detailOrder.start_time || '').slice(0, 10) || '—'}</strong></div>
+                  <div>Deadline: <strong>{String(detailOrder.end_time || '').slice(0, 10) || '—'}</strong></div>
                 </div>
+                {(detailOrder.status === 'CANCELLED' || detailOrder.requisition_status === 'REJECTED') && (
+                  <div
+                    style={{
+                      padding: '10px 14px',
+                      marginBottom: 14,
+                      borderRadius: 8,
+                      background: 'rgba(244, 63, 94, 0.12)',
+                      border: '1px solid rgba(244, 63, 94, 0.35)',
+                      color: '#e11d48',
+                      fontSize: '0.84rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Lý do hủy / từ chối: {detailOrder.reject_reason || detailOrder.notes || 'Không có ghi chú lý do'}
+                  </div>
+                )}
                 <div className="table-responsive">
                   <table className="data-table">
                     <thead>

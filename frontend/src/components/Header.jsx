@@ -63,15 +63,33 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
   const getNotificationRoute = (n) => {
     const text = `${n?.title || ''} ${n?.message || ''}`.toLowerCase()
     const role = currentUser?.role || 'ADMIN'
+    const isKho = role === 'QUAN_LY_KHO' || role === 'WAREHOUSE_MANAGER'
+
+    if (text.includes('từ chối cấp nvl') || text.includes('yêu cầu xuất nvl') || text.includes('req-nvl')) {
+      return isKho ? '/inventory?section=materials_io' : '/production?section=orders'
+    }
     if (text.includes('lệnh sx') || text.includes('sản xuất') || text.includes('xưởng') || text.includes('po-')) {
-      return '/production'
+      return '/production?section=orders'
     }
-    if (text.includes('nguyên vật liệu') || text.includes('nvl') || text.includes('tồn kho') || text.includes('nhập kho') || text.includes('xuất kho') || text.includes('thiếu hàng') || text.includes('kho')) {
-      return '/inventory'
+    if (text.includes('đổi trả') || text.includes('hàng lỗi')) {
+      return isKho ? '/inventory?section=finished_goods_io' : '/distribution?section=debt_returns'
     }
-    if (text.includes('đại lý') || text.includes('đơn hàng') || text.includes('đổi trả') || text.includes('công nợ') || text.includes('phân phối') || text.includes('so-')) {
-      if (role === 'DAI_LY') return '/dealer-portal?section=order'
-      return '/distribution'
+    if (text.includes('nguyên vật liệu') || text.includes('nvl')) {
+      return '/inventory?section=materials_io'
+    }
+    if (text.includes('thành phẩm') || text.includes('tồn kho') || text.includes('nhập kho') || text.includes('xuất kho') || text.includes('thiếu hàng')) {
+      return '/inventory?section=finished_goods_io'
+    }
+    if (text.includes('công nợ') || text.includes('thanh toán')) {
+      return role === 'DAI_LY' ? '/dealer-portal?section=debt_invoices' : '/distribution?section=debt_returns'
+    }
+    if (text.includes('đại lý') || text.includes('phân phối')) {
+      if (role === 'DAI_LY') return '/dealer-portal?section=history'
+      if (isKho) return '/inventory?section=finished_goods_io'
+      return '/distribution?section=requests_orders'
+    }
+    if (text.includes('đơn hàng') || text.includes('so-')) {
+      return role === 'DAI_LY' ? '/dealer-portal?section=history' : '/sales'
     }
     if (text.includes('chiến dịch') || text.includes('flash sale')) {
       return '/campaigns'

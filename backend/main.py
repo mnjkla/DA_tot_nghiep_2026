@@ -860,6 +860,63 @@ def update_product(product_id: int, prod: ProductCreateUpdate):
 
     return {"success": True, "message": f"Đã cập nhật thông tin & giá sản phẩm '{prod.product_name}' thành công!"}
 
+
+class PricePolicyUpdate(BaseModel):
+    discount_rate: float
+    min_quantity: Optional[int] = 1
+    custom_price: Optional[float] = None
+
+
+@app.get("/api/price-policies")
+def get_price_policies():
+    """Lấy danh sách chính sách chiết khấu & giá sỉ theo sản phẩm"""
+    with DBContext() as db:
+        rows = db.query("""
+            SELECT pp.*, p.product_code, p.product_name, p.unit, p.selling_price
+            FROM price_policies pp
+            JOIN products p ON pp.product_id = p.product_id
+            ORDER BY p.product_id ASC, pp.customer_type ASC;
+        """)
+    return {"data": rows, "total": len(rows)}
+
+
+@app.put("/api/price-policies/{policy_id}")
+def update_price_policy(policy_id: int, req: PricePolicyUpdate):
+    """Cập nhật % chiết khấu, số lượng MOQ tối thiểu và giá áp dụng của chính sách giá"""
+    if req.discount_rate < 0 or req.discount_rate > 0.8:
+        raise HTTPException(status_code=400, detail="Tỷ lệ chiết khấu phải nằm trong khoảng 0% - 80% (0.0 - 0.8)")
+    if (req.min_quantity or 1) < 1:
+        raise HTTPException(status_code=400, detail="Số lượng tối thiểu (MOQ) phải >= 1")
+    with DBContext() as db:
+        rows = db.query("""
+            SELECT pp.*, p.selling_price, p.product_name
+            FROM price_policies pp
+            JOIN products p ON pp.product_id = p.product_id
+            WHERE pp.policy_id = %s;
+        """, (policy_id,))
+        if not rows:
+            raise HTTPException(status_code=404, detail="Không tìm thấy chính sách giá")
+        cur = rows[0]
+        selling_price = float(cur.get("selling_price") or 0)
+        new_custom_price = (
+            float(req.custom_price)
+            if req.custom_price is not None and req.custom_price > 0
+            else round(selling_price * (1.0 - float(req.discount_rate)), -2)
+        )
+        db.execute("""
+            UPDATE price_policies
+            SET discount_rate = %s,
+                min_quantity = %s,
+                custom_price = %s,
+                effective_date = CURRENT_DATE
+            WHERE policy_id = %s;
+        """, (float(req.discount_rate), int(req.min_quantity or 1), new_custom_price, policy_id))
+    return {
+        "success": True,
+        "message": f"Đã cập nhật chiết khấu {round(req.discount_rate * 100, 1)}% ({new_custom_price:,.0f} ₫) cho '{cur['product_name']}'!",
+        "custom_price": new_custom_price,
+    }
+
 class BOMItemSave(BaseModel):
     material_id: int
     quantity_required: float
@@ -1116,7 +1173,8 @@ def get_production_order_details(order_id: int):
         order = db.query("""
             SELECT po.*, p.product_name, p.product_code, p.unit, p.selling_price, p.cost_price,
                    ws.workshop_name, ws.workshop_code, ws.manager_name, ws.contact_phone, ws.location as workshop_location,
-                   mr.req_id, mr.req_code, mr.status as requisition_status, mr.approved_by, mr.approved_at
+                   mr.req_id, mr.req_code, mr.status as requisition_status, mr.approved_by, mr.approved_at,
+                   mr.reject_reason, mr.promised_restock_date
             FROM production_orders po
             JOIN products p ON po.product_id = p.product_id
             LEFT JOIN workshops ws ON po.workshop_id = ws.workshop_id
@@ -1792,28 +1850,42 @@ class SalesOrderCreate(BaseModel):
     notes: Optional[str] = "Đơn bán hàng mới"
 
 @app.get("/api/sales-orders")
-def get_sales_orders(staff_user_id: Optional[int] = None):
-    """Lấy danh sách đơn hàng bán (hỗ trợ lọc theo nhân viên tiếp thị phụ trách)"""
+def get_sales_orders(
+    staff_user_id: Optional[int] = None,
+    customer_id: Optional[int] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+):
+    """Lấy danh sách đơn hàng bán (hỗ trợ lọc theo nhân viên, đại lý và khoảng ngày)"""
     with DBContext() as db:
+        conds = []
+        params: List[Any] = []
+        join_saa = ""
         if staff_user_id:
-            sql = """
-                SELECT so.*, c.customer_name, c.customer_type, c.phone
-                FROM sales_orders so
-                JOIN customers c ON so.customer_id = c.customer_id
-                JOIN staff_agent_assignments saa ON so.customer_id = saa.customer_id
-                WHERE saa.user_id = %s
-                ORDER BY so.sales_order_id DESC;
-            """
-            orders = db.query(sql, (staff_user_id,))
-        else:
-            sql = """
-                SELECT so.*, c.customer_name, c.customer_type, c.phone
-                FROM sales_orders so
-                JOIN customers c ON so.customer_id = c.customer_id
-                ORDER BY so.sales_order_id DESC;
-            """
-            orders = db.query(sql)
-    return {"data": orders}
+            join_saa = "JOIN staff_agent_assignments saa ON so.customer_id = saa.customer_id"
+            conds.append("saa.user_id = %s")
+            params.append(staff_user_id)
+        if customer_id:
+            conds.append("so.customer_id = %s")
+            params.append(customer_id)
+        if start_date and start_date.strip():
+            conds.append("so.order_date >= %s")
+            params.append(f"{start_date.strip()} 00:00:00")
+        if end_date and end_date.strip():
+            conds.append("so.order_date <= %s")
+            params.append(f"{end_date.strip()} 23:59:59")
+
+        where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
+        sql = f"""
+            SELECT so.*, c.customer_name, c.customer_type, c.phone
+            FROM sales_orders so
+            JOIN customers c ON so.customer_id = c.customer_id
+            {join_saa}
+            {where_sql}
+            ORDER BY so.sales_order_id DESC;
+        """
+        orders = db.query(sql, tuple(params)) if params else db.query(sql)
+    return {"data": orders, "total": len(orders)}
 
 @app.post("/api/sales-orders")
 def create_sales_order(order: SalesOrderCreate):

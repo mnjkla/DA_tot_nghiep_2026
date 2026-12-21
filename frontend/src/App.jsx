@@ -16,6 +16,7 @@ import Storefront from './pages/Storefront'
 import Campaigns from './pages/Campaigns'
 import DealerPortal from './pages/DealerPortal'
 import DistributionPortal from './pages/DistributionPortal'
+import Discounts from './pages/Discounts'
 import Login from './pages/Login'
 import DevRoleSwitcher from './components/DevRoleSwitcher'
 
@@ -131,6 +132,8 @@ function LayoutShell({ children, dbEngine, toasts, onDismissToast, currentUser, 
         return 'Cổng Đặt Hàng, Theo Dõi Đơn & Công Nợ Đại Lý B2B'
       case '/campaigns':
         return 'Quản Trị Chiến Dịch Flash Sale, Video & Danh Mục Động (CMS)'
+      case '/discounts':
+        return 'Chính Sách Chiết Khấu & Bảng Giá Sỉ'
       default:
         return 'Hệ Thống Quản Trị ERP & BI'
     }
@@ -302,6 +305,14 @@ export default function App() {
             element={
               <RoleGuard currentUser={currentUser} allowedRoles={['ADMIN', 'GIAM_DOC']}>
                 <Campaigns addToast={addToast} />
+              </RoleGuard>
+            }
+          />
+          <Route
+            path="/discounts"
+            element={
+              <RoleGuard currentUser={currentUser} allowedRoles={['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI']}>
+                <Discounts addToast={addToast} currentUser={currentUser} />
               </RoleGuard>
             }
           />

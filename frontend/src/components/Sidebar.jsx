@@ -14,6 +14,7 @@ import {
   PackageCheck,
   Boxes,
   ClipboardList,
+  Percent,
 } from 'lucide-react'
 
 export default function Sidebar({ currentUser }) {
@@ -44,6 +45,7 @@ export default function Sidebar({ currentUser }) {
     { to: '/distribution?section=dealers', section: 'dealers', label: 'Đại lý', icon: Users },
     { to: '/distribution?section=requests_orders', section: 'requests_orders', label: 'Yêu cầu / Đơn hàng', icon: ShoppingCart },
     { to: '/distribution?section=debt_returns', section: 'debt_returns', label: 'Thanh toán, công nợ và đổi trả', icon: PackageCheck },
+    { to: '/discounts', label: 'Chính sách Chiết khấu', icon: Percent },
     { to: '/distribution?section=reports', section: 'reports', label: 'Báo cáo phân phối', icon: FileBarChart },
   ]
 
@@ -72,6 +74,7 @@ export default function Sidebar({ currentUser }) {
     },
     { to: '/inventory', label: 'Kho hàng & Thu mua', icon: Warehouse, roles: ['ADMIN', 'GIAM_DOC', 'PROCUREMENT'] },
     { to: '/customers', label: 'Khách hàng', icon: Users, roles: ['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI'] },
+    { to: '/discounts', label: 'Chính sách Chiết khấu', icon: Percent, roles: ['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI'] },
     { to: '/campaigns', label: 'Chiến Dịch & CMS', icon: Megaphone, roles: ['ADMIN', 'GIAM_DOC'], badge: 'CMS' },
     { to: '/store', label: 'Cổng Bán Hàng', icon: Store, badge: 'Sỉ & Lẻ', roles: ['ADMIN', 'GIAM_DOC', 'QUAN_LY_PHAN_PHOI', 'DAI_LY'] },
   ]
