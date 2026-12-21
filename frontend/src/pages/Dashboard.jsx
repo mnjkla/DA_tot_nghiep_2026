@@ -220,6 +220,23 @@ export default function Dashboard({ addToast }) {
     fetchDashboardData('', '')
   }
 
+  const handleMonthBarClick = (barData) => {
+    const label = String(barData?.payload?.month || barData?.month || barData?.activeLabel || '')
+    const match = label.match(/T(\d{1,2})(?:\/(\d{4}))?/i)
+    if (!match) return
+    const mNum = Number(match[1])
+    const yNum = Number(match[2] || new Date().getFullYear())
+    if (!mNum || mNum < 1 || mNum > 12) return
+    const lastDay = new Date(yNum, mNum, 0).getDate()
+    const mStr = String(mNum).padStart(2, '0')
+    const start = `${yNum}-${mStr}-01`
+    const end = `${yNum}-${mStr}-${String(lastDay).padStart(2, '0')}`
+    setStartDate(start)
+    setEndDate(end)
+    fetchDashboardData(start, end)
+    addToast && addToast(`Đang xem doanh thu Tháng ${mNum}/${yNum} (${start} → ${end})`, 'info')
+  }
+
   const handleRetrainForecastModel = async () => {
     if (!api.retrainDemandForecast) return
     setRetrainingModel(true)
@@ -479,14 +496,14 @@ export default function Dashboard({ addToast }) {
               Biểu đồ doanh thu và lợi nhuận ròng trong vòng 6 tháng gần nhất
             </h3>
             <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: 2 }}>
-              So sánh trực quan doanh thu bán hàng và lợi nhuận ròng hàng tháng (Đơn vị: Triệu VNĐ)
+              So sánh trực quan doanh thu bán hàng và lợi nhuận ròng hàng tháng (Đơn vị: Triệu VNĐ • Bấm vào cột tháng để xem chi tiết tháng đó)
             </p>
           </div>
           <TrendingUp size={20} color="#0ea5e9" />
         </div>
         <div style={{ height: 280, width: '100%' }}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={recent6mData} barGap={6}>
+            <BarChart data={recent6mData} barGap={6} onClick={handleMonthBarClick}>
               <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.45} />
               <XAxis dataKey="month" stroke="#94a3b8" />
               <YAxis stroke="#94a3b8" />
@@ -495,8 +512,8 @@ export default function Dashboard({ addToast }) {
                 formatter={(val, name) => [`${Number(val).toLocaleString('vi-VN')} Tr.₫`, name]}
               />
               <Legend />
-              <Bar dataKey="revenue" name="Doanh thu (Tr.₫)" fill="#0ea5e9" radius={[6, 6, 0, 0]} />
-              <Bar dataKey="net_profit" name="Lợi nhuận ròng (Tr.₫)" fill="#10b981" radius={[6, 6, 0, 0]} />
+              <Bar dataKey="revenue" name="Doanh thu (Tr.₫)" fill="#0ea5e9" radius={[6, 6, 0, 0]} cursor="pointer" onClick={handleMonthBarClick} />
+              <Bar dataKey="net_profit" name="Lợi nhuận ròng (Tr.₫)" fill="#10b981" radius={[6, 6, 0, 0]} cursor="pointer" onClick={handleMonthBarClick} />
             </BarChart>
           </ResponsiveContainer>
         </div>
