@@ -18,11 +18,12 @@ const ROLE_COPILOT_CONFIG = {
   },
   GIAM_DOC: {
     badge: '👑 Giám Đốc Điều Hành',
-    scope: 'Toàn quyền tra cứu & điều hành',
+    scope: 'Tra cứu Doanh thu, Sản xuất, Kho & Đại lý (Không bao gồm Lợi nhuận)',
     themeColor: '#10b981',
-    welcome: 'Kính chào Giám Đốc! Tôi sẵn sàng báo cáo các chỉ số tài chính, doanh thu, lợi nhuận, tiến độ sản xuất và tình hình tồn kho thực tế.',
+    welcome: 'Kính chào Giám Đốc! Tôi sẵn sàng báo cáo các chỉ số doanh thu theo tháng, tiến độ sản xuất và tình hình tồn kho thực tế.',
     chips: [
-      '📊 Doanh thu & lợi nhuận tháng này',
+      '📊 Tổng doanh thu tới tháng 10',
+      '📈 Doanh thu từng tháng năm 2026',
       'Xem sản phẩm bán chạy nhất tháng',
       '⚠️ Cảnh báo tồn kho thành phẩm',
       '🏭 Tiến độ các xưởng sản xuất',

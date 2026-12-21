@@ -1,7 +1,9 @@
 import os
+import re
 import json
 import urllib.request
 import urllib.error
+from datetime import datetime
 from typing import Optional, Dict, Any, List, Tuple
 
 try:
@@ -129,9 +131,15 @@ ROLE_POLICIES = {
     },
     "GIAM_DOC": {
         "title": "Giám Đốc",
-        "description": "Toàn quyền xem báo cáo tài chính, doanh thu, lợi nhuận, kho và sản xuất",
+        "description": "Xem báo cáo doanh thu, đơn hàng, kho, sản xuất và khách hàng (không bao gồm lợi nhuận & giá vốn)",
         "allowed": ["FINANCE", "INVENTORY", "MATERIALS", "PRODUCTION", "BOM", "CUSTOMERS", "PRODUCTS"],
-        "forbidden": [],
+        "forbidden": [
+            (
+                "Lợi nhuận & Giá vốn tài chính",
+                ["lợi nhuận", "lãi ròng", "lãi gộp", "biên lợi nhuận", "lãi", "lỗ", "giá vốn", "profit"],
+                "Kế toán trưởng / Quản trị viên (ADMIN)",
+            ),
+        ],
     },
     "QUAN_LY_KHO": {
         "title": "Quản Lý Kho",
@@ -258,19 +266,141 @@ def retrieve_sales_summary(db) -> Dict[str, Any]:
         FROM sales_orders
         WHERE status = 'COMPLETED'
     """)
+    settled = db.query("""
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(final_amount), 0) AS total_rev
+        FROM sales_orders
+        WHERE status IN ('COMPLETED', 'DELIVERED')
+    """)
     all_active = db.query("""
         SELECT COUNT(*) AS cnt, COALESCE(SUM(final_amount), 0) AS total_rev
         FROM sales_orders
         WHERE status != 'CANCELLED'
     """)
     comp_row = completed[0] if completed else {"cnt": 0, "total_rev": 0}
+    set_row = settled[0] if settled else {"cnt": 0, "total_rev": 0}
     act_row = all_active[0] if all_active else {"cnt": 0, "total_rev": 0}
     return {
         "completed_orders": int(comp_row.get("cnt") or 0),
         "completed_revenue": float(comp_row.get("total_rev") or 0),
+        "settled_orders": int(set_row.get("cnt") or 0),
+        "settled_revenue": float(set_row.get("total_rev") or 0),
         "active_orders": int(act_row.get("cnt") or 0),
         "active_revenue": float(act_row.get("total_rev") or 0),
     }
+
+
+def retrieve_monthly_sales_summary(
+    db,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    up_to_month: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Truy xuất doanh thu theo từng tháng và lũy kế tới tháng X từ bảng sales_orders.
+    Lọc theo status IN ('COMPLETED', 'DELIVERED') để đồng nhất với Dashboard.
+    """
+    target_year = int(year or datetime.now().year)
+    is_pg = (getattr(db, "mode", "SQLITE") == "POSTGRESQL")
+    ym_expr = (
+        "TO_CHAR(COALESCE(order_date, CURRENT_TIMESTAMP), 'YYYY-MM')"
+        if is_pg
+        else "strftime('%Y-%m', COALESCE(order_date, CURRENT_TIMESTAMP))"
+    )
+    rows = db.query(
+        f"""
+        SELECT {ym_expr} AS ym,
+               COUNT(*) AS order_count,
+               COALESCE(SUM(final_amount), 0) AS revenue
+        FROM sales_orders
+        WHERE status IN ('COMPLETED', 'DELIVERED')
+          AND {ym_expr} LIKE %s
+        GROUP BY {ym_expr}
+        ORDER BY ym ASC
+        """,
+        (f"{target_year:04d}-%",),
+    )
+
+    monthly_breakdown: List[Dict[str, Any]] = []
+    month_map: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        ym = str(r.get("ym") or "")
+        if len(ym) >= 7 and ym[5:7].isdigit():
+            m_num = int(ym[5:7])
+            item = {
+                "ym": ym,
+                "month": m_num,
+                "month_label": f"T{m_num}/{target_year}",
+                "order_count": int(r.get("order_count") or 0),
+                "revenue": float(r.get("revenue") or 0.0),
+            }
+            monthly_breakdown.append(item)
+            month_map[m_num] = item
+
+    year_total_revenue = sum(x["revenue"] for x in monthly_breakdown)
+    year_total_orders = sum(x["order_count"] for x in monthly_breakdown)
+
+    result: Dict[str, Any] = {
+        "year": target_year,
+        "monthly_breakdown": monthly_breakdown,
+        "year_total_revenue": year_total_revenue,
+        "year_total_orders": year_total_orders,
+    }
+
+    if up_to_month is not None:
+        m_cap = max(1, min(12, int(up_to_month)))
+        filtered = [x for x in monthly_breakdown if x["month"] <= m_cap]
+        result["up_to_month"] = m_cap
+        result["filtered_breakdown"] = filtered
+        result["cumulative_revenue"] = sum(x["revenue"] for x in filtered)
+        result["cumulative_orders"] = sum(x["order_count"] for x in filtered)
+
+    if month is not None:
+        m_single = max(1, min(12, int(month)))
+        m_item = month_map.get(m_single, {
+            "ym": f"{target_year:04d}-{m_single:02d}",
+            "month": m_single,
+            "month_label": f"T{m_single}/{target_year}",
+            "order_count": 0,
+            "revenue": 0.0,
+        })
+        result["single_month"] = m_item
+
+    return result
+
+
+def _parse_sales_time_query(question: str) -> Dict[str, Any]:
+    """Phân tích câu hỏi doanh thu để nhận diện năm, tháng cụ thể, lũy kế tới tháng X, hoặc từng tháng."""
+    q = (question or "").lower().strip()
+    q_na = _strip_accents(q)
+    now = datetime.now()
+
+    year_match = re.search(r"\b(20\d{2})\b", q_na)
+    target_year = int(year_match.group(1)) if year_match else now.year
+
+    # 1. Lũy kế tới tháng X (vd: "tổng doanh thu tới tháng 10", "đến tháng 10", "từ đầu năm tới t10")
+    up_to_match = re.search(
+        r"(?:toi|den|tu dau nam.*?(?:toi|den)|luy ke.*?(?:toi|den))\s*(?:thang|t)\s*(\d{1,2})\b",
+        q_na,
+    )
+    if up_to_match:
+        m_val = max(1, min(12, int(up_to_match.group(1))))
+        return {"mode": "UP_TO_MONTH", "year": target_year, "month": m_val}
+
+    # 2. Tháng hiện tại ("tháng này")
+    if "thang nay" in q_na:
+        return {"mode": "SINGLE_MONTH", "year": target_year, "month": now.month}
+
+    # 3. Theo từng tháng / các tháng / cả năm
+    if any(k in q_na for k in ["tung thang", "cac thang", "theo thang", "moi thang", "12 thang", "ca nam"]):
+        return {"mode": "MONTHLY_BREAKDOWN", "year": target_year, "month": None}
+
+    # 4. Một tháng cụ thể ("tháng 10", "t10")
+    single_match = re.search(r"\b(?:thang|t)\s*(\d{1,2})\b", q_na)
+    if single_match:
+        m_val = max(1, min(12, int(single_match.group(1))))
+        return {"mode": "SINGLE_MONTH", "year": target_year, "month": m_val}
+
+    return {"mode": "OVERALL", "year": target_year, "month": None}
 
 
 def retrieve_top_dealers(db, limit: int = 5) -> List[Dict[str, Any]]:
@@ -362,7 +492,8 @@ def build_erp_live_context(db, role: str = "GIAM_DOC") -> Dict[str, Any]:
     if "FINANCE" in allowed:
         summary = retrieve_sales_summary(db)
         context["sales_summary"] = summary
-        context["total_revenue"] = summary["active_revenue"] or summary["completed_revenue"]
+        context["total_revenue"] = summary["settled_revenue"] or summary["active_revenue"]
+        context["monthly_sales"] = retrieve_monthly_sales_summary(db)
         context["top_products"] = retrieve_top_products(db, limit=5)
 
     if "CUSTOMERS" in allowed:
@@ -421,10 +552,15 @@ def classify_erp_intents(question: str, allowed: List[str]) -> List[Tuple[str, f
     if ("FINANCE" in allowed or "PRODUCTS" in allowed) and _has_any(q, ["bán chạy", "chủ lực", "sản phẩm bán", "mặt hàng bán", "top sản phẩm"]):
         scores["TOP_PRODUCTS"] = 3.5 + has_ranking
 
-    # 4. Doanh thu & lợi nhuận tổng quan
-    if ("FINANCE" in allowed) and _has_any(q, ["doanh thu", "lợi nhuận", "tiền bán", "thu nhập", "báo cáo tài chính"]):
+    # 4. Doanh thu tổng quan & theo tháng
+    time_query = _parse_sales_time_query(q)
+    has_time_sales = time_query["mode"] != "OVERALL"
+    if ("FINANCE" in allowed) and (
+        _has_any(q, ["doanh thu", "tiền bán", "thu nhập", "báo cáo tài chính"])
+        or (has_sales and has_time_sales)
+    ):
         if not (has_dealer and has_ranking):
-            scores["SALES_REVENUE"] = 3.0 + _has_any(q, ["doanh thu", "lợi nhuận", "tháng này", "tổng quan"])
+            scores["SALES_REVENUE"] = 3.0 + _has_any(q, ["doanh thu", "tháng này", "từng tháng", "tổng quan"]) + (1.5 if has_time_sales else 0.0)
 
     # 5. Tồn kho thành phẩm
     if ("INVENTORY" in allowed or "PRODUCTS" in allowed) and (
@@ -459,7 +595,7 @@ def classify_erp_intents(question: str, allowed: List[str]) -> List[Tuple[str, f
     return ranked
 
 
-def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any], role: str) -> Optional[Dict[str, Any]]:
+def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any], role: str, db=None) -> Optional[Dict[str, Any]]:
     """Thực thi truy xuất & tạo câu trả lời chuẩn xác theo từng Intent."""
     if intent == "TOP_DEALERS_REVENUE":
         dealers = context.get("top_dealers") or []
@@ -524,10 +660,81 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
         return {"answer": reply, "sources": ["sales_order_details", "sales_orders", "products"]}
 
     if intent == "SALES_REVENUE":
+        time_q = _parse_sales_time_query(question)
+        mode = time_q["mode"]
+        target_year = time_q["year"]
+        target_month = time_q["month"]
+
+        monthly_ctx = context.get("monthly_sales")
+        if db is not None and (not monthly_ctx or monthly_ctx.get("year") != target_year):
+            monthly_ctx = retrieve_monthly_sales_summary(
+                db,
+                year=target_year,
+                month=target_month if mode == "SINGLE_MONTH" else None,
+                up_to_month=target_month if mode == "UP_TO_MONTH" else None,
+            )
+
+        if mode == "UP_TO_MONTH" and monthly_ctx and target_month:
+            breakdown = [x for x in monthly_ctx.get("monthly_breakdown", []) if x["month"] <= target_month]
+            cum_rev = sum(x["revenue"] for x in breakdown)
+            cum_cnt = sum(x["order_count"] for x in breakdown)
+            if breakdown:
+                rows_str = "\n".join([
+                    f"- **{x['month_label']}**: **{x['revenue']:,.0f} ₫** ({x['order_count']} đơn)"
+                    for x in breakdown
+                ])
+            else:
+                rows_str = f"- Chưa có đơn hàng hoàn tất/đã giao từ tháng 1 đến tháng {target_month}/{target_year}."
+            reply = (
+                f"📈 **Tổng Doanh Thu Lũy Kế Từ Tháng 1 Tới Tháng {target_month}/{target_year} (Đơn COMPLETED & DELIVERED):**\n"
+                f"- **Tổng doanh thu lũy kế (T1–T{target_month}/{target_year}):** **{cum_rev:,.0f} ₫** ({cum_cnt} đơn hàng)\n\n"
+                f"📋 **Chi Tiết Doanh Thu Từng Tháng:**\n"
+                f"{rows_str}"
+            )
+            return {"answer": reply, "sources": ["sales_orders"]}
+
+        if mode == "SINGLE_MONTH" and monthly_ctx and target_month:
+            m_map = {x["month"]: x for x in monthly_ctx.get("monthly_breakdown", [])}
+            m_item = m_map.get(target_month)
+            m_rev = float(m_item["revenue"]) if m_item else 0.0
+            m_cnt = int(m_item["order_count"]) if m_item else 0
+            year_total = float(monthly_ctx.get("year_total_revenue") or 0.0)
+            share_line = (
+                f"- **Tỷ trọng trong năm {target_year}:** **{(m_rev / year_total * 100):.1f}%** (Tổng năm: {year_total:,.0f} ₫)\n"
+                if year_total > 0 and m_rev > 0
+                else ""
+            )
+            reply = (
+                f"📈 **Doanh Thu Tháng {target_month}/{target_year} (Đơn COMPLETED & DELIVERED):**\n"
+                f"- **Doanh thu tháng {target_month}/{target_year}:** **{m_rev:,.0f} ₫** ({m_cnt} đơn hàng)\n"
+                f"{share_line}"
+            )
+            return {"answer": reply, "sources": ["sales_orders"]}
+
+        if mode == "MONTHLY_BREAKDOWN" and monthly_ctx:
+            breakdown = monthly_ctx.get("monthly_breakdown", [])
+            year_total = float(monthly_ctx.get("year_total_revenue") or 0.0)
+            year_orders = int(monthly_ctx.get("year_total_orders") or 0)
+            if breakdown:
+                rows_str = "\n".join([
+                    f"- **{x['month_label']}**: **{x['revenue']:,.0f} ₫** ({x['order_count']} đơn)"
+                    for x in breakdown
+                ])
+            else:
+                rows_str = f"- Chưa có dữ liệu doanh thu trong năm {target_year}."
+            reply = (
+                f"📊 **Doanh Thu Từng Tháng Năm {target_year} (Đơn COMPLETED & DELIVERED):**\n"
+                f"- **Tổng doanh thu năm {target_year}:** **{year_total:,.0f} ₫** ({year_orders} đơn hàng)\n\n"
+                f"{rows_str}"
+            )
+            return {"answer": reply, "sources": ["sales_orders"]}
+
         summary = context.get("sales_summary") or {}
         top_prods = context.get("top_products") or []
-        rev_val = float(summary.get("active_revenue") or context.get("total_revenue") or 0)
+        settled_rev = float(summary.get("settled_revenue") or context.get("total_revenue") or 0)
+        settled_cnt = int(summary.get("settled_orders") or 0)
         comp_rev = float(summary.get("completed_revenue") or 0)
+        active_rev = float(summary.get("active_revenue") or 0)
         active_cnt = int(summary.get("active_orders") or 0)
         top_prod_line = ""
         if top_prods and int(top_prods[0].get("total_sold_qty") or 0) > 0:
@@ -535,8 +742,9 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
             top_prod_line = f"- **Sản phẩm bán chạy nhất:** **{tp['product_name']}** ({int(tp['total_sold_qty']):,} {tp['unit']})\n"
         reply = (
             f"📈 **Phân Tích Doanh Thu & Chỉ Số Bán Hàng (Real-Time ERP):**\n"
-            f"- **Tổng doanh thu đơn hàng đang hoạt động ({active_cnt} đơn):** **{rev_val:,.0f} ₫**\n"
+            f"- **Doanh thu thực tế (COMPLETED & DELIVERED - {settled_cnt} đơn):** **{settled_rev:,.0f} ₫**\n"
             f"- **Doanh thu đã hoàn tất (COMPLETED):** **{comp_rev:,.0f} ₫**\n"
+            f"- **Tổng giá trị đơn hàng đang hoạt động ({active_cnt} đơn):** **{active_rev:,.0f} ₫**\n"
             f"{top_prod_line}"
             f"- **Tình trạng thanh toán:** Áp dụng chính sách gối đầu 30 ngày cho đối tác Đại lý B2B đạt hạn mức tín dụng."
         )
@@ -626,7 +834,7 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
     return None
 
 
-def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "GIAM_DOC") -> Dict[str, Any]:
+def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "GIAM_DOC", db=None) -> Dict[str, Any]:
     """
     Hybrid Local RAG Engine:
     - Phân loại ý định theo trọng số (Intent Scoring) + BM25 Knowledge Retrieval.
@@ -648,7 +856,7 @@ def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "G
         answers: List[str] = []
         sources: List[str] = []
         for intent in selected_intents:
-            res = _execute_intent_retrieval(intent, question, context, role)
+            res = _execute_intent_retrieval(intent, question, context, role, db=db)
             if res:
                 answers.append(res["answer"])
                 for s in res["sources"]:
@@ -761,8 +969,20 @@ def _get_allowed_tool_declarations(allowed: List[str]) -> List[Dict[str, Any]]:
     if "FINANCE" in allowed:
         tools.append({
             "name": "get_sales_revenue_summary",
-            "description": "Truy xuất tổng doanh thu đơn hàng thực tế và top sản phẩm bán chạy nhất.",
+            "description": "Truy xuất tổng doanh thu đơn hàng thực tế và top sản phẩm bán chạy nhất (chỉ doanh thu, không bao gồm lợi nhuận).",
             "parameters": {"type": "OBJECT", "properties": {}},
+        })
+        tools.append({
+            "name": "get_monthly_sales_revenue",
+            "description": "Truy xuất doanh thu theo từng tháng, một tháng cụ thể, hoặc tổng doanh thu lũy kế từ tháng 1 tới tháng X (lọc đơn COMPLETED và DELIVERED).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "year": {"type": "INTEGER", "description": "Năm cần tra cứu (mặc định năm hiện tại)."},
+                    "month": {"type": "INTEGER", "description": "Tháng cụ thể (1-12) nếu hỏi riêng một tháng."},
+                    "up_to_month": {"type": "INTEGER", "description": "Tháng kết thúc (1-12) nếu hỏi tổng doanh thu lũy kế từ tháng 1 tới tháng X (ví dụ: tới tháng 10 -> 10)."},
+                },
+            },
         })
     if "INVENTORY" in allowed or "PRODUCTS" in allowed:
         tools.append({
@@ -812,6 +1032,13 @@ def _execute_tool_call(name: str, args: Dict[str, Any], db, allowed: List[str]) 
             "sales_summary": retrieve_sales_summary(db),
             "top_products": retrieve_top_products(db, limit=5),
         }, ["sales_orders", "sales_order_details"]
+    if name == "get_monthly_sales_revenue" and "FINANCE" in allowed:
+        return retrieve_monthly_sales_summary(
+            db,
+            year=args.get("year"),
+            month=args.get("month"),
+            up_to_month=args.get("up_to_month"),
+        ), ["sales_orders"]
     if name == "get_finished_goods_inventory" and ("INVENTORY" in allowed or "PRODUCTS" in allowed):
         return retrieve_finished_goods(db), ["finished_goods_inventory", "products"]
     if name == "get_materials_inventory" and "MATERIALS" in allowed:
@@ -907,6 +1134,11 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
         kb_hits = knowledge_retriever.search(question, top_k=3, min_score=0.3)
         kb_context = "\n".join([f"- {h['title']}: {h['content']}" for h in kb_hits]) if kb_hits else "Không có."
 
+        role_extra_rule = (
+            "3. Vai trò Giám Đốc KHÔNG được phép xem số liệu lợi nhuận, lãi/lỗ hay giá vốn; nếu được hỏi phải từ chối lịch sự.\n"
+            if role == "GIAM_DOC"
+            else ""
+        )
         system_instruction = (
             f"Bạn là Trợ lý AI ERP thông minh phục vụ người dùng có vai trò: [{role_title}].\n"
             "Hãy chủ động gọi các công cụ (tools) được cấp để truy xuất dữ liệu thực tế từ CSDL ERP trước khi trả lời.\n"
@@ -914,7 +1146,8 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
             "QUY TẮC AN TOÀN VÀ BẢO MẬT (RBAC):\n"
             "1. Chỉ trả lời dựa trên dữ liệu thực tế từ tools hoặc tài liệu được cung cấp. Tuyệt đối không bịa đặt số liệu.\n"
             f"2. Nếu câu hỏi yêu cầu dữ liệu ngoài phạm vi vai trò [{role_title}], hãy từ chối lịch sự.\n"
-            "3. Trả lời bằng tiếng Việt rõ ràng, súc tích, gạch đầu dòng các số liệu quan trọng.\n"
+            f"{role_extra_rule}"
+            "4. Trả lời bằng tiếng Việt rõ ràng, súc tích, gạch đầu dòng các số liệu quan trọng.\n"
         )
 
         gemini_res = _call_gemini_with_tools(question, system_instruction, db, allowed)
@@ -931,4 +1164,4 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
 
     # 3. Offline / Fallback -> Hybrid Local RAG (Intent Scoring + Dynamic SQL + BM25)
     context = build_erp_live_context(db, role)
-    return semantic_erp_fallback(question, context, role)
+    return semantic_erp_fallback(question, context, role, db=db)

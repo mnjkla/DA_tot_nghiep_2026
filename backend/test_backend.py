@@ -1637,6 +1637,43 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         res_kho_ok = ai_chatbot(ChatQuery(question="tồn kho yến lọ hiện tại", role="QUAN_LY_KHO"))
         self.assertFalse(res_kho_ok.get("denied", False))
 
+    def test_ai_monthly_revenue_and_director_profit_restriction(self):
+        """Kiểm tra truy vấn doanh thu theo tháng / lũy kế tới tháng 10 và chặn lợi nhuận đối với Giám đốc"""
+        from main import ai_chatbot, ChatQuery
+
+        # 1. Giám đốc bị CHẶN khi hỏi về lợi nhuận, lãi ròng, giá vốn
+        for q in [
+            "Lợi nhuận tháng 10 là bao nhiêu?",
+            "Doanh thu và lợi nhuận năm 2026",
+            "lai rong va gia von hien tai",
+        ]:
+            res_blocked = ai_chatbot(ChatQuery(question=q, role="GIAM_DOC"))
+            self.assertTrue(res_blocked.get("denied", False), f"Expected GIAM_DOC to be denied for: {q}")
+            self.assertIn("RBAC Security Guardrail", res_blocked["model_used"])
+
+        # 2. Admin vẫn được phép hỏi lợi nhuận / doanh thu
+        res_admin = ai_chatbot(ChatQuery(question="Tổng doanh thu và lợi nhuận hiện tại", role="ADMIN"))
+        self.assertFalse(res_admin.get("denied", False))
+
+        # 3. Giám đốc hỏi tổng doanh thu lũy kế tới tháng 10
+        res_up_to_10 = ai_chatbot(ChatQuery(question="Tổng doanh thu tới tháng 10 năm 2026", role="GIAM_DOC"))
+        self.assertFalse(res_up_to_10.get("denied", False))
+        self.assertIn("Tháng 10/2026", res_up_to_10["answer"])
+        self.assertIn("T10/2026", res_up_to_10["answer"])
+        self.assertNotIn("T11/2026", res_up_to_10["answer"])
+        self.assertIn("sales_orders", res_up_to_10["sources"])
+
+        # 4. Giám đốc hỏi doanh thu từng tháng
+        res_monthly = ai_chatbot(ChatQuery(question="Doanh thu từng tháng năm 2026", role="GIAM_DOC"))
+        self.assertFalse(res_monthly.get("denied", False))
+        self.assertIn("T1/2026", res_monthly["answer"])
+        self.assertIn("T10/2026", res_monthly["answer"])
+
+        # 5. Giám đốc hỏi doanh thu riêng tháng 10
+        res_m10 = ai_chatbot(ChatQuery(question="Doanh thu tháng 10 năm 2026", role="GIAM_DOC"))
+        self.assertFalse(res_m10.get("denied", False))
+        self.assertIn("Tháng 10/2026", res_m10["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()
