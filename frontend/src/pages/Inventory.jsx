@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import { api } from '../services/api'
 import SortableHeader, { useTableSort, sortArrayByField } from '../components/SortableHeader'
+import { exportForecastPdfReport } from '../utils/exportForecastPdf'
 
 const SECTION_DEFAULT_TAB = {
   warehouses_suppliers: 'warehouses',
@@ -74,6 +75,7 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
   const [orderReturns, setOrderReturns] = useState([])
   const [lossLogs, setLossLogs] = useState([])
   const [aiForecast, setAiForecast] = useState([])
+  const [aiModelInfo, setAiModelInfo] = useState(null)
   const [loading, setLoading] = useState(true)
   const [uploadingFile, setUploadingFile] = useState(false)
 
@@ -184,6 +186,7 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
         setOrderReturns(retRes.data || [])
         setLossLogs(lossRes.data || [])
         setAiForecast(aiRes.data || [])
+        setAiModelInfo(aiRes.model_info || null)
 
         if (mats.length > 0 && !selectedMatId) {
           setSelectedMatId(mats[0].material_id)
@@ -1558,12 +1561,61 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
 
           {activeTab === 'ai_alerts' && (
             <div className="card">
-              <div className="card-header">
+              <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
                 <div>
                   <h3 className="card-title">Cảnh Báo Thiếu Hàng & Dư Thừa Tồn Kho Từ AI (30 Ngày Tới)</h3>
-                  <p className="card-subtitle">Hệ thống AI đối chiếu tồn kho thành phẩm hiện tại với nhu cầu dự báo để cảnh báo sớm cho Thủ kho</p>
+                  <p className="card-subtitle">Hệ thống AI đối chiếu tồn kho thành phẩm hiện tại với nhu cầu dự báo để cảnh báo sớm cho Ban Giám Đốc & Thủ kho</p>
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() =>
+                    exportForecastPdfReport({
+                      items: aiForecast,
+                      modelInfo: aiModelInfo,
+                      roleTitle: 'Ban Giám Đốc / Quản Lý Kho',
+                    })
+                  }
+                >
+                  <Printer size={15} />
+                  <span>Xuất Báo Cáo Dự Báo AI (PDF)</span>
+                </button>
               </div>
+
+              {aiModelInfo && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 12,
+                    alignItems: 'center',
+                    padding: '8px 12px',
+                    marginBottom: 14,
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.55)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    fontSize: '0.78rem',
+                    color: '#cbd5e1',
+                  }}
+                >
+                  <span>
+                    <strong style={{ color: '#38bdf8' }}>Mô hình ML:</strong> {aiModelInfo.best_model} ({aiModelInfo.framework})
+                  </span>
+                  <span>
+                    <strong style={{ color: '#10b981' }}>MAE:</strong> {Number(aiModelInfo.metrics?.mae ?? 0).toLocaleString('vi-VN')}
+                  </span>
+                  <span>
+                    <strong style={{ color: '#10b981' }}>RMSE:</strong> {Number(aiModelInfo.metrics?.rmse ?? 0).toLocaleString('vi-VN')}
+                  </span>
+                  <span>
+                    <strong style={{ color: '#f59e0b' }}>MAPE:</strong> {aiModelInfo.metrics?.mape_pct ?? 0}%
+                  </span>
+                  <span style={{ color: '#94a3b8' }}>
+                    Dữ liệu: {aiModelInfo.data_source?.total_days} ngày ({aiModelInfo.data_source?.date_range})
+                  </span>
+                </div>
+              )}
+
               <div className="data-table-wrapper">
                 <table className="data-table">
                   <thead>
@@ -1573,27 +1625,55 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
                       <th>Tồn Kho Thực Tế</th>
                       <th>Dự Báo Nhu Cầu 30 Ngày</th>
                       <th>Chênh Lệch</th>
+                      <th>Ngày Tồn & SS/ROP</th>
                       <th>Cảnh Báo AI</th>
                     </tr>
                   </thead>
                   <tbody>
                     {aiForecast.map((item) => {
+                      const st = item.status || item.alert_level || 'SAFE'
                       const cls =
-                        item.status_code === 'SHORTAGE'
+                        st === 'CRITICAL_SHORTAGE'
                           ? 'badge-rose'
-                          : item.status_code === 'OVERSTOCK'
+                          : st === 'LOW_STOCK' || st === 'WARNING_LOW'
+                          ? 'badge-amber'
+                          : st === 'OVERSTOCK'
                           ? 'badge-blue'
                           : 'badge-emerald'
+                      const demand30d = Number(item.projected_demand_30d ?? item.forecast_demand_30d ?? 0)
+                      const gap = Number(item.gap_quantity ?? item.difference ?? Number(item.current_stock ?? 0) - demand30d)
+                      const unitLabel = item.unit || 'Đơn vị'
                       return (
                         <tr key={item.product_id}>
                           <td style={{ fontWeight: 700 }}>{item.product_code}</td>
                           <td style={{ fontWeight: 600 }}>{item.product_name}</td>
-                          <td style={{ fontWeight: 700 }}>{Number(item.current_stock).toLocaleString('vi-VN')}</td>
-                          <td style={{ color: '#fbbf24', fontWeight: 700 }}>{Number(item.forecast_30d_demand).toLocaleString('vi-VN')}</td>
-                          <td style={{ fontWeight: 700, color: item.gap < 0 ? '#f43f5e' : '#10b981' }}>
-                            {item.gap > 0 ? `+${item.gap}` : item.gap}
+                          <td style={{ fontWeight: 700 }}>
+                            {Number(item.current_stock ?? 0).toLocaleString('vi-VN')} {unitLabel}
                           </td>
-                          <td><span className={`badge ${cls}`}>{item.recommendation || item.status_label}</span></td>
+                          <td style={{ color: '#38bdf8', fontWeight: 700 }}>
+                            <div>{demand30d.toLocaleString('vi-VN')} {unitLabel}</div>
+                            {item.prediction_source && (
+                              <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>
+                                {item.prediction_source === 'HEURISTIC_FALLBACK' ? 'Heuristic Fallback' : item.prediction_source.replace('ML_', 'ML: ')}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ fontWeight: 700, color: gap < 0 ? '#f43f5e' : '#10b981' }}>
+                            {gap > 0 ? `+${gap.toLocaleString('vi-VN')}` : gap.toLocaleString('vi-VN')} {unitLabel}
+                          </td>
+                          <td style={{ fontWeight: 600, color: Number(item.days_of_supply ?? 0) < 15 ? '#f43f5e' : '#cbd5e1' }}>
+                            <div>{item.days_of_supply ?? 0} ngày</div>
+                            {(item.safety_stock !== undefined || item.reorder_point !== undefined) && (
+                              <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 500 }}>
+                                SS: {Number(item.safety_stock ?? 0).toLocaleString('vi-VN')} | ROP: {Number(item.reorder_point ?? 0).toLocaleString('vi-VN')}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <span className={`badge ${cls}`} style={{ whiteSpace: 'normal', lineHeight: 1.4, textAlign: 'left' }}>
+                              {item.recommendation || item.badge || item.status_label}
+                            </span>
+                          </td>
                         </tr>
                       )
                     })}

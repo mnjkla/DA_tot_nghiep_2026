@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   ArrowUpRight,
   TrendingDown,
+  Printer,
 } from 'lucide-react'
 import {
   AreaChart,
@@ -38,6 +39,7 @@ import {
 } from 'recharts'
 import { api } from '../services/api'
 import AutomationAndTaxCenterModal from '../components/AutomationAndTaxCenterModal'
+import { exportForecastPdfReport } from '../utils/exportForecastPdf'
 
 const DEFAULT_FORECAST_12M = [
   { month: 'T1', month_name: 'Tháng 1 (Sau Tết)', revenue: 420, cogs: 245, net_profit: 120, gross_margin_pct: 41.7, raw_nest_price_k: 26.5 },
@@ -605,6 +607,22 @@ export default function Dashboard({ addToast }) {
             </p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() =>
+                exportForecastPdfReport({
+                  items: stockDemandForecast,
+                  modelInfo: forecastModelInfo,
+                  roleTitle: 'Ban Giám Đốc (Executive BI)',
+                  stats,
+                })
+              }
+              className="btn btn-primary"
+              style={{ fontSize: '0.78rem', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <Printer size={13} />
+              <span>Xuất PDF Dự Báo AI</span>
+            </button>
             <button
               type="button"
               onClick={handleRetrainForecastModel}

@@ -91,6 +91,7 @@ describe('Dashboard Wireframe Design UI Flow', () => {
     expect(screen.getByText(/Cần sản xuất bổ sung mặt hàng Yến Chai Nguyên Chất 150ml/i)).toBeInTheDocument()
 
     expect(screen.getByText(/AI Phân Tích Dự Báo Nhu Cầu Tiêu Thụ & Cảnh Báo Tồn Kho 30 Ngày/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Xuất PDF Dự Báo AI/i })).toBeInTheDocument()
     const modelMatches = await screen.findAllByText(/HistGradientBoostingRegressor/i)
     expect(modelMatches.length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText(/14\.84%/i)).toBeInTheDocument()
