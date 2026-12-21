@@ -1312,7 +1312,7 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
                             </div>
                           </td>
                           <td style={{ fontWeight: 700, color: '#10b981' }}>
-                            {Number(d.available_stock || 0).toLocaleString('vi-VN')}
+                            {Number(d.available_stock ?? d.current_stock ?? 0).toLocaleString('vi-VN')}
                           </td>
                           <td>
                             <span className={`badge ${canDispatch ? 'badge-amber' : 'badge-emerald'}`}>

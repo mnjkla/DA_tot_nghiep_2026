@@ -53,6 +53,7 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
   const [returns, setReturns] = useState([])
   const [payments, setPayments] = useState([])
   const [reportData, setReportData] = useState({ summary: {}, by_dealer: [], monthly_breakdown: [] })
+  const [reportMonth, setReportMonth] = useState('')
   const [loading, setLoading] = useState(true)
 
   // State Section 1: Sản phẩm & Chiết khấu
@@ -107,7 +108,7 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
       api.getDealerRequests().catch(() => ({ data: [] })),
       api.getOrderReturns().catch(() => ({ data: [] })),
       api.getDistributionPayments ? api.getDistributionPayments().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
-      api.getDistributionReports ? api.getDistributionReports().catch(() => ({ summary: {}, by_dealer: [], monthly_breakdown: [] })) : Promise.resolve({ summary: {}, by_dealer: [], monthly_breakdown: [] }),
+      api.getDistributionReports ? api.getDistributionReports(reportMonth).catch(() => ({ summary: {}, by_dealer: [], monthly_breakdown: [] })) : Promise.resolve({ summary: {}, by_dealer: [], monthly_breakdown: [] }),
     ])
       .then(([pRes, cRes, soRes, drRes, retRes, payRes, repRes]) => {
         const prods = pRes.data || []
@@ -313,6 +314,17 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
     if (s === 'DELIVERED' || s === 'COMPLETED') return { label: 'Hoàn thành', cls: 'badge-emerald' }
     if (s === 'CANCELLED') return { label: 'Đã hủy', cls: 'badge-rose' }
     return { label: s, cls: 'badge-secondary' }
+  }
+
+  const handleReportMonthChange = async (newMonth) => {
+    setReportMonth(newMonth)
+    if (!api.getDistributionReports) return
+    try {
+      const repRes = await api.getDistributionReports(newMonth)
+      setReportData(repRes || { summary: {}, by_dealer: [], monthly_breakdown: [] })
+    } catch {
+      // ignore
+    }
   }
 
   const exportCsvReport = () => {
@@ -884,7 +896,21 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
               <h3 className="card-title">Báo Cáo Tổng Hợp Kênh Phân Phối B2B</h3>
               <p className="card-subtitle">Thống kê doanh thu, công nợ, thanh toán và đổi trả theo từng đại lý</p>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                aria-label="Lọc báo cáo theo tháng"
+                className="form-select"
+                style={{ width: 180, padding: '7px 10px', fontSize: '0.82rem' }}
+                value={reportMonth}
+                onChange={(e) => handleReportMonthChange(e.target.value)}
+              >
+                <option value="">Tất cả các tháng</option>
+                {(reportData.monthly_breakdown || []).map((m) => (
+                  <option key={m.month} value={m.month}>
+                    Tháng {m.month} ({Number(m.total_orders || 0)} đơn)
+                  </option>
+                ))}
+              </select>
               <button type="button" className="btn btn-secondary" onClick={exportCsvReport}>
                 <Download size={15} /> Xuất CSV
               </button>

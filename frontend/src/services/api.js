@@ -513,8 +513,8 @@ export const api = {
     request(`/api/distribution/returns/${returnId}/confirm`, {
       method: 'POST',
     }),
-  getDistributionReports: () =>
-    request('/api/distribution/reports'),
+  getDistributionReports: (month = '') =>
+    request(month ? `/api/distribution/reports?month=${encodeURIComponent(month)}` : '/api/distribution/reports'),
   getDealerInvoices: (customerId = null) =>
     request('/api/dealer/invoices' + (customerId ? `?customer_id=${customerId}` : '')),
 }

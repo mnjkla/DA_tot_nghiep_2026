@@ -773,7 +773,7 @@ class ProductCreateUpdate(BaseModel):
     health_benefits: Optional[str] = "Bồi bổ sức khỏe, tăng cường đề kháng tự nhiên."
     case_spec: Optional[str] = "Thùng 24 đơn vị"
     wholesale_moq: Optional[int] = 24
-    initial_stock: Optional[int] = 500
+    initial_stock: Optional[int] = 0
 
 @app.post("/api/products")
 def create_product(prod: ProductCreateUpdate):
@@ -1898,19 +1898,29 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
             date_params.append(f"{end_clean} 23:59:59")
         date_sql_suffix = (" AND " + " AND ".join(date_conds)) if date_conds else ""
 
-        # Doanh thu từ sales_orders hoàn thành (khi có bộ lọc chỉ tính số liệu thực tế trong kỳ lọc)
+        # Doanh thu từ sales_orders hoàn thành:
+        # - Khi có bộ lọc: tính theo khoảng ngày lọc
+        # - Khi không có bộ lọc: mặc định tính từ ngày 1 của tháng hiện tại đến thời điểm hiện tại
         if filter_applied:
-            rev_rows = db.query(f"""
-                SELECT COALESCE(SUM(final_amount), 0) as total_rev
-                FROM sales_orders
-                WHERE status IN ('COMPLETED', 'DELIVERED') {date_sql_suffix};
-            """, tuple(date_params))
-            real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
-            total_revenue = float(real_rev)
+            eff_conds = date_conds
+            eff_params = date_params
         else:
-            rev_rows = db.query("SELECT SUM(final_amount) as total_rev FROM sales_orders WHERE status IN ('COMPLETED', 'DELIVERED')")
-            real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
-            total_revenue = 485000000.0 + float(real_rev)
+            now_dt = datetime.now()
+            month_start_str = now_dt.replace(day=1).strftime("%Y-%m-%d 00:00:00")
+            now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+            eff_conds = ["order_date >= %s", "order_date <= %s"]
+            eff_params = [month_start_str, now_str]
+
+        date_sql_suffix = (" AND " + " AND ".join(eff_conds)) if eff_conds else ""
+        date_params = eff_params
+
+        rev_rows = db.query(f"""
+            SELECT COALESCE(SUM(final_amount), 0) as total_rev
+            FROM sales_orders
+            WHERE status IN ('COMPLETED', 'DELIVERED') {date_sql_suffix};
+        """, tuple(date_params))
+        real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
+        total_revenue = float(real_rev)
 
         # Tổng tồn kho thành phẩm & giá trị thành phẩm tồn kho
         fg_rows = db.query("""
@@ -5683,7 +5693,8 @@ def get_dealer_purchase_requests(staff_user_id: Optional[int] = None):
             sql = """
                 SELECT dpr.*, c.customer_name, c.customer_code, c.phone, c.current_debt, c.credit_limit,
                        p.product_name, p.product_code, p.unit,
-                       COALESCE((SELECT SUM(quantity_in_stock) FROM finished_goods_inventory WHERE product_id = dpr.product_id), 0) as current_stock
+                       COALESCE((SELECT SUM(quantity_in_stock) FROM finished_goods_inventory WHERE product_id = dpr.product_id), 0) as current_stock,
+                       COALESCE((SELECT SUM(quantity_in_stock) FROM finished_goods_inventory WHERE product_id = dpr.product_id), 0) as available_stock
                 FROM dealer_purchase_requests dpr
                 JOIN customers c ON dpr.customer_id = c.customer_id
                 JOIN products p ON dpr.product_id = p.product_id
@@ -5696,7 +5707,8 @@ def get_dealer_purchase_requests(staff_user_id: Optional[int] = None):
             sql = """
                 SELECT dpr.*, c.customer_name, c.customer_code, c.phone, c.current_debt, c.credit_limit,
                        p.product_name, p.product_code, p.unit,
-                       COALESCE((SELECT SUM(quantity_in_stock) FROM finished_goods_inventory WHERE product_id = dpr.product_id), 0) as current_stock
+                       COALESCE((SELECT SUM(quantity_in_stock) FROM finished_goods_inventory WHERE product_id = dpr.product_id), 0) as current_stock,
+                       COALESCE((SELECT SUM(quantity_in_stock) FROM finished_goods_inventory WHERE product_id = dpr.product_id), 0) as available_stock
                 FROM dealer_purchase_requests dpr
                 JOIN customers c ON dpr.customer_id = c.customer_id
                 JOIN products p ON dpr.product_id = p.product_id
@@ -6511,25 +6523,47 @@ def confirm_order_return(return_id: int):
     return {"success": True, "return_id": return_id, "message": f"Đã xác nhận xử lý phiếu đổi trả {ret['return_code']} & đồng bộ sang Kho."}
 
 @app.get("/api/distribution/reports")
-def get_distribution_reports():
-    """Báo cáo tổng hợp phân phối: Doanh thu, công nợ, đơn hàng theo đại lý & lịch sử đổi trả"""
+def get_distribution_reports(month: Optional[str] = None):
+    """Báo cáo tổng hợp phân phối: Doanh thu, công nợ, đơn hàng theo đại lý & lịch sử đổi trả (hỗ trợ lọc theo tháng YYYY-MM)"""
+    month_clean = (month or "").strip() or None
     with DBContext() as db:
         is_pg = (db.mode == "POSTGRESQL")
         month_expr = "TO_CHAR(COALESCE(order_date, CURRENT_TIMESTAMP), 'YYYY-MM')" if is_pg else "strftime('%Y-%m', COALESCE(order_date, CURRENT_TIMESTAMP))"
-        by_dealer = db.query("""
-            SELECT c.customer_id, c.customer_code, c.customer_name, c.customer_type,
-                   COALESCE(c.discount_rate, 18.0) as discount_rate,
-                   c.current_debt, c.credit_limit,
-                   COUNT(DISTINCT so.sales_order_id) as total_orders,
-                   COALESCE(SUM(CASE WHEN so.status != 'CANCELLED' THEN so.final_amount ELSE 0 END), 0) as total_revenue,
-                   COALESCE((SELECT SUM(p.amount_paid) FROM payments p WHERE p.customer_id = c.customer_id), 0) as total_paid,
-                   COALESCE((SELECT SUM(r.amount_compensated) FROM order_returns r WHERE r.customer_id = c.customer_id), 0) as total_returned_amount
-            FROM customers c
-            LEFT JOIN sales_orders so ON c.customer_id = so.customer_id
-            WHERE c.customer_type IN ('AGENT', 'AGENT_VIP', 'DISTRIBUTOR', 'ENTERPRISE')
-            GROUP BY c.customer_id, c.customer_code, c.customer_name, c.customer_type, c.discount_rate, c.current_debt, c.credit_limit
-            ORDER BY total_revenue DESC;
-        """)
+        so_month_expr = "TO_CHAR(COALESCE(so.order_date, CURRENT_TIMESTAMP), 'YYYY-MM')" if is_pg else "strftime('%Y-%m', COALESCE(so.order_date, CURRENT_TIMESTAMP))"
+        pay_month_expr = "TO_CHAR(COALESCE(p.payment_date, CURRENT_TIMESTAMP), 'YYYY-MM')" if is_pg else "strftime('%Y-%m', COALESCE(p.payment_date, CURRENT_TIMESTAMP))"
+        ret_month_expr = "TO_CHAR(COALESCE(r.created_at, CURRENT_TIMESTAMP), 'YYYY-MM')" if is_pg else "strftime('%Y-%m', COALESCE(r.created_at, CURRENT_TIMESTAMP))"
+        dpr_month_expr = "TO_CHAR(COALESCE(created_at, CURRENT_TIMESTAMP), 'YYYY-MM')" if is_pg else "strftime('%Y-%m', COALESCE(created_at, CURRENT_TIMESTAMP))"
+
+        if month_clean:
+            by_dealer = db.query(f"""
+                SELECT c.customer_id, c.customer_code, c.customer_name, c.customer_type,
+                       COALESCE(c.discount_rate, 18.0) as discount_rate,
+                       c.current_debt, c.credit_limit,
+                       COUNT(DISTINCT so.sales_order_id) as total_orders,
+                       COALESCE(SUM(CASE WHEN so.status != 'CANCELLED' THEN so.final_amount ELSE 0 END), 0) as total_revenue,
+                       COALESCE((SELECT SUM(p.amount_paid) FROM payments p WHERE p.customer_id = c.customer_id AND {pay_month_expr} = %s), 0) as total_paid,
+                       COALESCE((SELECT SUM(r.amount_compensated) FROM order_returns r WHERE r.customer_id = c.customer_id AND {ret_month_expr} = %s), 0) as total_returned_amount
+                FROM customers c
+                LEFT JOIN sales_orders so ON c.customer_id = so.customer_id AND {so_month_expr} = %s
+                WHERE c.customer_type IN ('AGENT', 'AGENT_VIP', 'DISTRIBUTOR', 'ENTERPRISE')
+                GROUP BY c.customer_id, c.customer_code, c.customer_name, c.customer_type, c.discount_rate, c.current_debt, c.credit_limit
+                ORDER BY total_revenue DESC;
+            """, (month_clean, month_clean, month_clean))
+        else:
+            by_dealer = db.query("""
+                SELECT c.customer_id, c.customer_code, c.customer_name, c.customer_type,
+                       COALESCE(c.discount_rate, 18.0) as discount_rate,
+                       c.current_debt, c.credit_limit,
+                       COUNT(DISTINCT so.sales_order_id) as total_orders,
+                       COALESCE(SUM(CASE WHEN so.status != 'CANCELLED' THEN so.final_amount ELSE 0 END), 0) as total_revenue,
+                       COALESCE((SELECT SUM(p.amount_paid) FROM payments p WHERE p.customer_id = c.customer_id), 0) as total_paid,
+                       COALESCE((SELECT SUM(r.amount_compensated) FROM order_returns r WHERE r.customer_id = c.customer_id), 0) as total_returned_amount
+                FROM customers c
+                LEFT JOIN sales_orders so ON c.customer_id = so.customer_id
+                WHERE c.customer_type IN ('AGENT', 'AGENT_VIP', 'DISTRIBUTOR', 'ENTERPRISE')
+                GROUP BY c.customer_id, c.customer_code, c.customer_name, c.customer_type, c.discount_rate, c.current_debt, c.credit_limit
+                ORDER BY total_revenue DESC;
+            """)
         monthly = db.query(f"""
             SELECT {month_expr} as month,
                    COUNT(*) as total_orders,
@@ -6539,12 +6573,21 @@ def get_distribution_reports():
             ORDER BY month DESC
             LIMIT 12;
         """)
-        req_stats = db.query("""
-            SELECT COUNT(*) as total_requests,
-                   SUM(CASE WHEN status IN ('DU_HANG_DA_XUAT', 'CHO_KHO_XUAT', 'DANG_GIAO_HANG', 'HOAN_THANH') THEN 1 ELSE 0 END) as dispatched_count,
-                   SUM(CASE WHEN status = 'THIEU_HANG_CHO_SX' THEN 1 ELSE 0 END) as scheduled_sx_count
-            FROM dealer_purchase_requests;
-        """)
+        if month_clean:
+            req_stats = db.query(f"""
+                SELECT COUNT(*) as total_requests,
+                       SUM(CASE WHEN status IN ('DU_HANG_DA_XUAT', 'CHO_KHO_XUAT', 'DANG_GIAO_HANG', 'HOAN_THANH') THEN 1 ELSE 0 END) as dispatched_count,
+                       SUM(CASE WHEN status = 'THIEU_HANG_CHO_SX' THEN 1 ELSE 0 END) as scheduled_sx_count
+                FROM dealer_purchase_requests
+                WHERE {dpr_month_expr} = %s;
+            """, (month_clean,))
+        else:
+            req_stats = db.query("""
+                SELECT COUNT(*) as total_requests,
+                       SUM(CASE WHEN status IN ('DU_HANG_DA_XUAT', 'CHO_KHO_XUAT', 'DANG_GIAO_HANG', 'HOAN_THANH') THEN 1 ELSE 0 END) as dispatched_count,
+                       SUM(CASE WHEN status = 'THIEU_HANG_CHO_SX' THEN 1 ELSE 0 END) as scheduled_sx_count
+                FROM dealer_purchase_requests;
+            """)
     summary = {
         "total_revenue": sum(float(d.get("total_revenue") or 0) for d in by_dealer),
         "total_debt": sum(float(d.get("current_debt") or 0) for d in by_dealer),

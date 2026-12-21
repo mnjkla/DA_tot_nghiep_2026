@@ -420,13 +420,10 @@ export default function Dashboard({ addToast }) {
           </div>
           <div>
             <div className="stat-label">
-              Doanh thu tháng {currentMonthNum} {startDate || endDate ? '(theo bộ lọc)' : ''}
+              {stats.filter_applied || startDate || endDate ? 'Doanh thu theo thời gian lọc' : `Doanh thu tháng ${currentMonthNum}`}
             </div>
             <div className="stat-value" style={{ color: '#10b981' }}>
               {Number(stats.monthly_revenue || 0).toLocaleString('vi-VN')} ₫
-            </div>
-            <div style={{ fontSize: '0.78rem', color: '#10b981', marginTop: 4, fontWeight: 600 }}>
-              ↑ Tăng {stats.revenue_growth_pct ?? 12.5}% so với tháng trước
             </div>
           </div>
         </div>
@@ -439,9 +436,6 @@ export default function Dashboard({ addToast }) {
             <div className="stat-label">Lợi nhuận ròng</div>
             <div className="stat-value">
               {Number(stats.net_profit ?? Math.round((stats.monthly_revenue || 0) * 0.27)).toLocaleString('vi-VN')} ₫
-            </div>
-            <div style={{ fontSize: '0.78rem', color: '#10b981', marginTop: 4, fontWeight: 600 }}>
-              ↑ Tăng {stats.profit_growth_pct ?? 8.5}% so với tháng trước
             </div>
           </div>
         </div>
