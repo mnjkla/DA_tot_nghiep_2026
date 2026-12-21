@@ -1675,6 +1675,24 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
         self.assertFalse(res_m10.get("denied", False))
         self.assertIn("Tháng 10/2026", res_m10["answer"])
 
+        # 6. Admin hỏi 3 tháng gần nhất lợi nhuận ròng -> chỉ tính 3 tháng gần nhất (T10, T11, T12/2026)
+        res_3m = ai_chatbot(ChatQuery(question="3 tháng gần nhất lợi nhuận ròng", role="ADMIN"))
+        self.assertFalse(res_3m.get("denied", False))
+        self.assertIn("3 Tháng Gần Nhất", res_3m["answer"])
+        self.assertIn("T10/2026", res_3m["answer"])
+        self.assertIn("T12/2026", res_3m["answer"])
+        self.assertNotIn("T1/2026", res_3m["answer"])
+        self.assertIn("Lợi nhuận ròng", res_3m["answer"])
+
+        # 7. Cache lịch sử hội thoại 3-4 câu gần nhất: hỏi nối tiếp kế thừa ngữ cảnh thời gian
+        res_h1 = ai_chatbot(ChatQuery(question="Doanh thu tháng 9 năm 2026", role="ADMIN"))
+        self.assertFalse(res_h1.get("denied", False))
+        self.assertIn("Tháng 9/2026", res_h1["answer"])
+        res_h2 = ai_chatbot(ChatQuery(question="còn lợi nhuận ròng thì sao?", role="ADMIN"))
+        self.assertFalse(res_h2.get("denied", False))
+        self.assertIn("Tháng 9/2026", res_h2["answer"])
+        self.assertIn("Lợi nhuận ròng", res_h2["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

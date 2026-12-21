@@ -1,8 +1,11 @@
 import os
 import re
 import json
+import time
+import threading
 import urllib.request
 import urllib.error
+from collections import deque
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -299,6 +302,8 @@ def retrieve_monthly_sales_summary(
     year: Optional[int] = None,
     month: Optional[int] = None,
     up_to_month: Optional[int] = None,
+    recent_months: Optional[int] = None,
+    from_month: Optional[int] = None,
     include_profit: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -372,15 +377,28 @@ def retrieve_monthly_sales_summary(
         result["profit_margin_note"] = "Lợi nhuận ròng ước tính ~27% doanh thu (đồng bộ Dashboard)."
 
     if up_to_month is not None:
-        m_cap = max(1, min(12, int(up_to_month)))
-        filtered = [x for x in monthly_breakdown if x["month"] <= m_cap]
+        m_start = max(1, min(12, int(from_month or 1)))
+        m_cap = max(m_start, min(12, int(up_to_month)))
+        filtered = [x for x in monthly_breakdown if m_start <= x["month"] <= m_cap]
         cum_rev = sum(x["revenue"] for x in filtered)
+        result["from_month"] = m_start
         result["up_to_month"] = m_cap
         result["filtered_breakdown"] = filtered
         result["cumulative_revenue"] = cum_rev
         result["cumulative_orders"] = sum(x["order_count"] for x in filtered)
         if include_profit:
             result["cumulative_net_profit"] = round(cum_rev * 0.27, 0)
+
+    if recent_months is not None:
+        n_recent = max(1, min(12, int(recent_months)))
+        recent_slice = monthly_breakdown[-n_recent:] if monthly_breakdown else []
+        rec_rev = sum(x["revenue"] for x in recent_slice)
+        result["recent_months"] = n_recent
+        result["recent_breakdown"] = recent_slice
+        result["recent_revenue"] = rec_rev
+        result["recent_orders"] = sum(x["order_count"] for x in recent_slice)
+        if include_profit:
+            result["recent_net_profit"] = round(rec_rev * 0.27, 0)
 
     if month is not None:
         m_single = max(1, min(12, int(month)))
@@ -400,7 +418,7 @@ def retrieve_monthly_sales_summary(
 
 
 def _parse_sales_time_query(question: str) -> Dict[str, Any]:
-    """Phân tích câu hỏi doanh thu để nhận diện năm, tháng cụ thể, lũy kế tới tháng X, hoặc từng tháng."""
+    """Phân tích câu hỏi doanh thu để nhận diện năm, N tháng gần nhất, khoảng tháng, lũy kế tới tháng X, hoặc từng tháng."""
     q = (question or "").lower().strip()
     q_na = _strip_accents(q)
     now = datetime.now()
@@ -408,30 +426,125 @@ def _parse_sales_time_query(question: str) -> Dict[str, Any]:
     year_match = re.search(r"\b(20\d{2})\b", q_na)
     target_year = int(year_match.group(1)) if year_match else now.year
 
-    # 1. Lũy kế tới tháng X (vd: "tổng doanh thu tới tháng 10", "đến tháng 10", "từ đầu năm tới t10")
+    # 1. N tháng gần nhất (vd: "3 tháng gần nhất", "6 tháng qua", "3 tháng vừa rồi")
+    recent_match = re.search(
+        r"\b(\d{1,2})\s*thang\s*(?:gan nhat|qua|vua roi|tro lai day|gan day)\b",
+        q_na,
+    )
+    if recent_match:
+        n_val = max(1, min(12, int(recent_match.group(1))))
+        return {"mode": "RECENT_MONTHS", "year": target_year, "month": None, "recent_months": n_val, "from_month": None}
+
+    # 2. Khoảng từ tháng A đến/tới tháng B (vd: "từ tháng 8 tới tháng 10")
+    range_match = re.search(
+        r"\btu\s*(?:thang|t)\s*(\d{1,2})\s*(?:den|toi|-)\s*(?:thang|t)\s*(\d{1,2})\b",
+        q_na,
+    )
+    if range_match:
+        m_from = max(1, min(12, int(range_match.group(1))))
+        m_to = max(m_from, min(12, int(range_match.group(2))))
+        return {"mode": "UP_TO_MONTH", "year": target_year, "month": m_to, "recent_months": None, "from_month": m_from}
+
+    # 3. Lũy kế tới tháng X (vd: "tổng doanh thu tới tháng 10", "đến tháng 10", "từ đầu năm tới t10")
     up_to_match = re.search(
         r"(?:toi|den|tu dau nam.*?(?:toi|den)|luy ke.*?(?:toi|den))\s*(?:thang|t)\s*(\d{1,2})\b",
         q_na,
     )
     if up_to_match:
         m_val = max(1, min(12, int(up_to_match.group(1))))
-        return {"mode": "UP_TO_MONTH", "year": target_year, "month": m_val}
+        return {"mode": "UP_TO_MONTH", "year": target_year, "month": m_val, "recent_months": None, "from_month": 1}
 
-    # 2. Tháng hiện tại ("tháng này")
+    # 4. Tháng hiện tại ("tháng này")
     if "thang nay" in q_na:
-        return {"mode": "SINGLE_MONTH", "year": target_year, "month": now.month}
+        return {"mode": "SINGLE_MONTH", "year": target_year, "month": now.month, "recent_months": None, "from_month": None}
 
-    # 3. Theo từng tháng / các tháng / cả năm
+    # 5. Theo từng tháng / các tháng / cả năm
     if any(k in q_na for k in ["tung thang", "cac thang", "theo thang", "moi thang", "12 thang", "ca nam"]):
-        return {"mode": "MONTHLY_BREAKDOWN", "year": target_year, "month": None}
+        return {"mode": "MONTHLY_BREAKDOWN", "year": target_year, "month": None, "recent_months": None, "from_month": None}
 
-    # 4. Một tháng cụ thể ("tháng 10", "t10")
+    # 6. Một tháng cụ thể ("tháng 10", "t10")
     single_match = re.search(r"\b(?:thang|t)\s*(\d{1,2})\b", q_na)
     if single_match:
         m_val = max(1, min(12, int(single_match.group(1))))
-        return {"mode": "SINGLE_MONTH", "year": target_year, "month": m_val}
+        return {"mode": "SINGLE_MONTH", "year": target_year, "month": m_val, "recent_months": None, "from_month": None}
 
-    return {"mode": "OVERALL", "year": target_year, "month": None}
+    return {"mode": "OVERALL", "year": target_year, "month": None, "recent_months": None, "from_month": None}
+
+
+# =============================================================================
+# CONVERSATION HISTORY CACHE (LƯU 4 CÂU GẦN NHẤT LÀM NGỮ CẢNH)
+# =============================================================================
+_CHAT_HISTORY_LOCK = threading.Lock()
+_CHAT_HISTORY_CACHE: Dict[str, Dict[str, Any]] = {}
+_CHAT_HISTORY_MAX_TURNS = 4
+_CHAT_HISTORY_TTL_SEC = 1800  # 30 phút
+
+
+def _get_history_cache_key(user: Optional[dict], role: str) -> str:
+    uid = (user or {}).get("user_id") or (user or {}).get("username") or "anon"
+    return f"{uid}:{role}"
+
+
+def get_recent_chat_history(user: Optional[dict], role: str) -> List[Dict[str, Any]]:
+    """Lấy tối đa 4 lượt hội thoại gần nhất còn hạn của user+role."""
+    key = _get_history_cache_key(user, role)
+    now_ts = time.time()
+    with _CHAT_HISTORY_LOCK:
+        entry = _CHAT_HISTORY_CACHE.get(key)
+        if not entry or (now_ts - entry.get("updated_at", 0)) > _CHAT_HISTORY_TTL_SEC:
+            if key in _CHAT_HISTORY_CACHE:
+                del _CHAT_HISTORY_CACHE[key]
+            return []
+        return list(entry.get("turns", []))
+
+
+def append_chat_history(
+    user: Optional[dict],
+    role: str,
+    question: str,
+    answer: str,
+    time_ctx: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Lưu thêm 1 lượt hỏi-đáp hợp lệ vào cache (giữ tối đa 4 lượt gần nhất)."""
+    key = _get_history_cache_key(user, role)
+    now_ts = time.time()
+    with _CHAT_HISTORY_LOCK:
+        entry = _CHAT_HISTORY_CACHE.get(key)
+        if not entry or (now_ts - entry.get("updated_at", 0)) > _CHAT_HISTORY_TTL_SEC:
+            turns: deque = deque(maxlen=_CHAT_HISTORY_MAX_TURNS)
+        else:
+            turns = entry["turns"]
+        turns.append({
+            "question": question,
+            "answer": answer,
+            "time_ctx": time_ctx,
+            "ts": now_ts,
+        })
+        _CHAT_HISTORY_CACHE[key] = {"turns": turns, "updated_at": now_ts}
+
+
+def _resolve_time_query_with_history(question: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Phân tích ngữ cảnh thời gian cho câu hỏi hiện tại; nếu là câu hỏi nối tiếp
+    (vd: 'còn lợi nhuận ròng thì sao?', 'thế còn doanh thu?') thì kế thừa time_ctx gần nhất.
+    """
+    parsed = _parse_sales_time_query(question)
+    if parsed["mode"] != "OVERALL" or not history:
+        return parsed
+
+    q_na = _strip_accents((question or "").lower().strip())
+    is_followup = (
+        any(k in q_na for k in ["con ", "the con", "vay ", "thang do", "giai doan do", "khoang do", "luc do", "thi sao"])
+        or (len(q_na.split()) <= 7 and not any(k in q_na for k in ["tong quan", "tat ca", "toan bo", "hien tai"]))
+    )
+    if not is_followup:
+        return parsed
+
+    for prev in reversed(history):
+        prev_t = prev.get("time_ctx")
+        if prev_t and prev_t.get("mode") != "OVERALL":
+            return {**prev_t, "inherited_from_history": True}
+    return parsed
 
 
 def retrieve_top_dealers(db, limit: int = 5) -> List[Dict[str, Any]]:
@@ -627,7 +740,14 @@ def classify_erp_intents(question: str, allowed: List[str]) -> List[Tuple[str, f
     return ranked
 
 
-def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any], role: str, db=None) -> Optional[Dict[str, Any]]:
+def _execute_intent_retrieval(
+    intent: str,
+    question: str,
+    context: Dict[str, Any],
+    role: str,
+    db=None,
+    time_override: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     """Thực thi truy xuất & tạo câu trả lời chuẩn xác theo từng Intent."""
     if intent == "TOP_DEALERS_REVENUE":
         dealers = context.get("top_dealers") or []
@@ -692,10 +812,12 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
         return {"answer": reply, "sources": ["sales_order_details", "sales_orders", "products"]}
 
     if intent == "SALES_REVENUE":
-        time_q = _parse_sales_time_query(question)
+        time_q = time_override or _parse_sales_time_query(question)
         mode = time_q["mode"]
         target_year = time_q["year"]
-        target_month = time_q["month"]
+        target_month = time_q.get("month")
+        recent_n = time_q.get("recent_months")
+        from_month = time_q.get("from_month") or 1
         include_profit = (role == "ADMIN")
 
         monthly_ctx = context.get("monthly_sales")
@@ -705,11 +827,44 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
                 year=target_year,
                 month=target_month if mode == "SINGLE_MONTH" else None,
                 up_to_month=target_month if mode == "UP_TO_MONTH" else None,
+                recent_months=recent_n if mode == "RECENT_MONTHS" else None,
+                from_month=from_month if mode == "UP_TO_MONTH" else None,
                 include_profit=include_profit,
             )
 
+        if mode == "RECENT_MONTHS" and monthly_ctx and recent_n:
+            all_months = monthly_ctx.get("monthly_breakdown", [])
+            recent_slice = all_months[-recent_n:] if all_months else []
+            rec_rev = sum(x["revenue"] for x in recent_slice)
+            rec_cnt = sum(x["order_count"] for x in recent_slice)
+            rec_profit = round(rec_rev * 0.27, 0)
+            if recent_slice:
+                rows_str = "\n".join([
+                    f"- **{x['month_label']}**: **{x['revenue']:,.0f} ₫**"
+                    + (f" | Lợi nhuận ròng: **{round(x['revenue'] * 0.27, 0):,.0f} ₫**" if include_profit else "")
+                    + f" ({x['order_count']} đơn)"
+                    for x in recent_slice
+                ])
+                range_label = f"{recent_slice[0]['month_label']} – {recent_slice[-1]['month_label']}"
+            else:
+                rows_str = f"- Chưa có dữ liệu đơn hàng hoàn tất/đã giao trong {recent_n} tháng gần nhất."
+                range_label = f"{recent_n} tháng gần nhất"
+            profit_line = (
+                f"- **Tổng lợi nhuận ròng ước tính (27%):** **{rec_profit:,.0f} ₫**\n"
+                if include_profit
+                else ""
+            )
+            reply = (
+                f"📈 **Doanh Thu {recent_n} Tháng Gần Nhất ({range_label} - Đơn COMPLETED & DELIVERED):**\n"
+                f"- **Tổng doanh thu {recent_n} tháng gần nhất:** **{rec_rev:,.0f} ₫** ({rec_cnt} đơn hàng)\n"
+                f"{profit_line}\n"
+                f"📋 **Chi Tiết Từng Tháng:**\n"
+                f"{rows_str}"
+            )
+            return {"answer": reply, "sources": ["sales_orders"]}
+
         if mode == "UP_TO_MONTH" and monthly_ctx and target_month:
-            breakdown = [x for x in monthly_ctx.get("monthly_breakdown", []) if x["month"] <= target_month]
+            breakdown = [x for x in monthly_ctx.get("monthly_breakdown", []) if from_month <= x["month"] <= target_month]
             cum_rev = sum(x["revenue"] for x in breakdown)
             cum_cnt = sum(x["order_count"] for x in breakdown)
             cum_profit = round(cum_rev * 0.27, 0)
@@ -721,15 +876,15 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
                     for x in breakdown
                 ])
             else:
-                rows_str = f"- Chưa có đơn hàng hoàn tất/đã giao từ tháng 1 đến tháng {target_month}/{target_year}."
+                rows_str = f"- Chưa có đơn hàng hoàn tất/đã giao từ tháng {from_month} đến tháng {target_month}/{target_year}."
             profit_line = (
                 f"- **Lợi nhuận ròng ước tính (27%):** **{cum_profit:,.0f} ₫**\n"
                 if include_profit
                 else ""
             )
             reply = (
-                f"📈 **Tổng Doanh Thu Lũy Kế Từ Tháng 1 Tới Tháng {target_month}/{target_year} (Đơn COMPLETED & DELIVERED):**\n"
-                f"- **Tổng doanh thu lũy kế (T1–T{target_month}/{target_year}):** **{cum_rev:,.0f} ₫** ({cum_cnt} đơn hàng)\n"
+                f"📈 **Tổng Doanh Thu Lũy Kế Từ Tháng {from_month} Tới Tháng {target_month}/{target_year} (Đơn COMPLETED & DELIVERED):**\n"
+                f"- **Tổng doanh thu lũy kế (T{from_month}–T{target_month}/{target_year}):** **{cum_rev:,.0f} ₫** ({cum_cnt} đơn hàng)\n"
                 f"{profit_line}\n"
                 f"📋 **Chi Tiết Từng Tháng:**\n"
                 f"{rows_str}"
@@ -900,7 +1055,13 @@ def _execute_intent_retrieval(intent: str, question: str, context: Dict[str, Any
     return None
 
 
-def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "GIAM_DOC", db=None) -> Dict[str, Any]:
+def semantic_erp_fallback(
+    question: str,
+    context: Dict[str, Any],
+    role: str = "GIAM_DOC",
+    db=None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """
     Hybrid Local RAG Engine:
     - Phân loại ý định theo trọng số (Intent Scoring) + BM25 Knowledge Retrieval.
@@ -911,6 +1072,7 @@ def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "G
     policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
     allowed = policy["allowed"]
 
+    time_override = _resolve_time_query_with_history(question, history or [])
     ranked_intents = classify_erp_intents(question, allowed)
     if ranked_intents:
         top_score = ranked_intents[0][1]
@@ -922,7 +1084,7 @@ def semantic_erp_fallback(question: str, context: Dict[str, Any], role: str = "G
         answers: List[str] = []
         sources: List[str] = []
         for intent in selected_intents:
-            res = _execute_intent_retrieval(intent, question, context, role, db=db)
+            res = _execute_intent_retrieval(intent, question, context, role, db=db, time_override=time_override)
             if res:
                 answers.append(res["answer"])
                 for s in res["sources"]:
@@ -1046,13 +1208,15 @@ def _get_allowed_tool_declarations(allowed: List[str], role: str = "DAI_LY") -> 
         })
         tools.append({
             "name": "get_monthly_sales_revenue",
-            "description": f"Truy xuất doanh thu {profit_desc} theo từng tháng, một tháng cụ thể, hoặc tổng lũy kế từ tháng 1 tới tháng X (lọc đơn COMPLETED và DELIVERED).",
+            "description": f"Truy xuất doanh thu {profit_desc} theo từng tháng, N tháng gần nhất, một tháng cụ thể, khoảng tháng, hoặc lũy kế tới tháng X (lọc đơn COMPLETED và DELIVERED).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "year": {"type": "INTEGER", "description": f"Năm cần tra cứu (Mặc định năm hiện tại {datetime.now().year}; chỉ truyền nếu người dùng nêu rõ năm)."},
                     "month": {"type": "INTEGER", "description": "Tháng cụ thể (1-12) nếu hỏi riêng một tháng."},
-                    "up_to_month": {"type": "INTEGER", "description": "Tháng kết thúc (1-12) nếu hỏi tổng doanh thu lũy kế từ tháng 1 tới tháng X (ví dụ: tới tháng 10 -> 10)."},
+                    "up_to_month": {"type": "INTEGER", "description": "Tháng kết thúc (1-12) nếu hỏi tổng doanh thu lũy kế tới tháng X (ví dụ: tới tháng 10 -> 10)."},
+                    "from_month": {"type": "INTEGER", "description": "Tháng bắt đầu (1-12) nếu hỏi khoảng từ tháng A tới tháng B (mặc định 1)."},
+                    "recent_months": {"type": "INTEGER", "description": "Số tháng gần nhất cần tổng hợp (ví dụ: '3 tháng gần nhất' -> 3, '6 tháng gần nhất' -> 6)."},
                 },
             },
         })
@@ -1110,6 +1274,8 @@ def _execute_tool_call(name: str, args: Dict[str, Any], db, allowed: List[str], 
             year=args.get("year"),
             month=args.get("month"),
             up_to_month=args.get("up_to_month"),
+            recent_months=args.get("recent_months"),
+            from_month=args.get("from_month"),
             include_profit=(role == "ADMIN"),
         ), ["sales_orders"]
     if name == "get_finished_goods_inventory" and ("INVENTORY" in allowed or "PRODUCTS" in allowed):
@@ -1133,10 +1299,18 @@ def _call_gemini_with_tools(
     db,
     allowed: List[str],
     role: str = "DAI_LY",
+    history: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Tuple[str, List[str]]]:
-    """Thực thi vòng lặp Gemini Function Calling (tối đa 3 lượt) có theo dõi sources."""
+    """Thực thi vòng lặp Gemini Function Calling (tối đa 3 lượt) có theo dõi sources và lịch sử hội thoại."""
     tools = _get_allowed_tool_declarations(allowed, role=role)
-    contents: List[Dict[str, Any]] = [{"role": "user", "parts": [{"text": question}]}]
+    contents: List[Dict[str, Any]] = []
+    for turn in (history or [])[-_CHAT_HISTORY_MAX_TURNS:]:
+        q_prev = (turn.get("question") or "").strip()
+        a_prev = (turn.get("answer") or "").strip()
+        if q_prev and a_prev:
+            contents.append({"role": "user", "parts": [{"text": q_prev}]})
+            contents.append({"role": "model", "parts": [{"text": a_prev[:1200]}]})
+    contents.append({"role": "user", "parts": [{"text": question}]})
     used_sources: List[str] = []
 
     for _ in range(3):
@@ -1202,6 +1376,8 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
     policy = ROLE_POLICIES.get(role, ROLE_POLICIES["DAI_LY"])
     allowed = policy["allowed"]
     role_title = policy["title"]
+    history = get_recent_chat_history(user, role)
+    resolved_time_ctx = _resolve_time_query_with_history(question, history)
 
     # 2. Nếu có Gemini API Key -> dùng Gemini Function Calling + BM25 Knowledge Base
     if _AI_CONFIG.get("api_key", "").strip():
@@ -1220,8 +1396,9 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
             f"Bạn là Trợ lý AI ERP thông minh phục vụ người dùng có vai trò: [{role_title}].\n"
             f"Ngày hiện tại của hệ thống là {today_str} (năm {current_year}).\n"
             "Hãy chủ động gọi các công cụ (tools) được cấp để truy xuất dữ liệu thực tế từ CSDL ERP trước khi trả lời.\n"
-            f"Khi gọi tool doanh thu theo tháng mà người dùng không nêu rõ năm (ví dụ: 'tháng 9', 'doanh thu tháng 11', 'tới tháng 10'), "
+            f"Khi gọi tool doanh thu theo tháng mà người dùng không nêu rõ năm (ví dụ: 'tháng 9', 'doanh thu tháng 11', 'tới tháng 10', '3 tháng gần nhất'), "
             f"BẮT BUỘC dùng năm hiện tại {current_year} hoặc bỏ trống tham số year (tuyệt đối không tự đoán năm 2024).\n"
+            "Nếu câu hỏi là câu nối tiếp (ví dụ: 'còn lợi nhuận thì sao?', 'thế còn tháng đó?'), hãy dựa vào lịch sử 3-4 câu gần nhất để giữ đúng ngữ cảnh thời gian.\n"
             f"Tài liệu tri thức liên quan (BM25):\n{kb_context}\n\n"
             "QUY TẮC AN TOÀN VÀ BẢO MẬT (RBAC):\n"
             "1. Chỉ trả lời dựa trên dữ liệu thực tế từ tools hoặc tài liệu được cung cấp. Tuyệt đối không bịa đặt số liệu.\n"
@@ -1230,12 +1407,13 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
             "4. Trả lời bằng tiếng Việt rõ ràng, súc tích, gạch đầu dòng các số liệu quan trọng.\n"
         )
 
-        gemini_res = _call_gemini_with_tools(question, system_instruction, db, allowed, role=role)
+        gemini_res = _call_gemini_with_tools(question, system_instruction, db, allowed, role=role, history=history)
         if gemini_res:
             gemini_text, tool_sources = gemini_res
             if not tool_sources:
                 tool_sources = ["knowledge_base"] if kb_hits else ["products"]
             runtime_model = _resolve_runtime_model(_AI_CONFIG.get("model"))
+            append_chat_history(user, role, question, gemini_text, time_ctx=resolved_time_ctx)
             return {
                 "answer": gemini_text,
                 "sources": tool_sources,
@@ -1244,4 +1422,6 @@ def ask_erp_copilot(question: str, db, user: Optional[dict] = None) -> Dict[str,
 
     # 3. Offline / Fallback -> Hybrid Local RAG (Intent Scoring + Dynamic SQL + BM25)
     context = build_erp_live_context(db, role)
-    return semantic_erp_fallback(question, context, role, db=db)
+    local_res = semantic_erp_fallback(question, context, role, db=db, history=history)
+    append_chat_history(user, role, question, local_res.get("answer", ""), time_ctx=resolved_time_ctx)
+    return local_res
