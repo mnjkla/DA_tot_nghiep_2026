@@ -1651,9 +1651,10 @@ class TestVersion190WorkforceAndDistributionFlow(unittest.TestCase):
             self.assertTrue(res_blocked.get("denied", False), f"Expected GIAM_DOC to be denied for: {q}")
             self.assertIn("RBAC Security Guardrail", res_blocked["model_used"])
 
-        # 2. Admin vẫn được phép hỏi lợi nhuận / doanh thu
-        res_admin = ai_chatbot(ChatQuery(question="Tổng doanh thu và lợi nhuận hiện tại", role="ADMIN"))
+        # 2. Admin vẫn được phép hỏi lợi nhuận / doanh thu (có số liệu Lợi nhuận ròng ước tính 27%)
+        res_admin = ai_chatbot(ChatQuery(question="Tổng doanh thu và lợi nhuận ròng tháng 9 năm 2026", role="ADMIN"))
         self.assertFalse(res_admin.get("denied", False))
+        self.assertIn("Lợi nhuận ròng", res_admin["answer"])
 
         # 3. Giám đốc hỏi tổng doanh thu lũy kế tới tháng 10
         res_up_to_10 = ai_chatbot(ChatQuery(question="Tổng doanh thu tới tháng 10 năm 2026", role="GIAM_DOC"))
