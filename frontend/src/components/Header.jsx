@@ -17,6 +17,8 @@ import {
   Key,
   Check,
   RefreshCw,
+  Sun,
+  Moon,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from '../services/api'
@@ -38,6 +40,27 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
   const [aiModelInput, setAiModelInput] = useState('gemini-3.1-flash-lite')
   const [savingAI, setSavingAI] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
+
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('erp_theme') || 'light'
+    } catch {
+      return 'light'
+    }
+  })
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    try {
+      localStorage.setItem('erp_theme', theme)
+    } catch {
+      // ignore
+    }
+  }, [theme])
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
+  }
 
   const fetchAIConfig = () => {
     if (!api.getAIConfig) return
@@ -236,6 +259,25 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
               background: aiConfig?.gemini_configured ? '#10b981' : '#f59e0b',
             }}
           />
+        </button>
+
+        {/* Nút chuyển đổi giao diện Sáng / Tối */}
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label="Chuyển giao diện Sáng / Tối"
+          title={theme === 'light' ? 'Chuyển sang giao diện Tối (Dark Mode)' : 'Chuyển sang giao diện Sáng (Light Mode)'}
+          className="btn btn-outline"
+          style={{
+            padding: '6px 11px',
+            fontSize: '0.76rem',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          {theme === 'light' ? <Moon size={14} /> : <Sun size={14} color="#fbbf24" />}
+          <span>{theme === 'light' ? 'Tối' : 'Sáng'}</span>
         </button>
 
         {/* Chuông Thông Báo Real-time (Notification Bell) */}
