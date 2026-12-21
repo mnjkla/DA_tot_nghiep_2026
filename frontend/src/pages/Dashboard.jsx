@@ -288,7 +288,7 @@ export default function Dashboard({ addToast }) {
       {/* Version 1.5.0 Quick Action Bar: n8n ETL Sync & Tax/Excel Reporting */}
       <div
         style={{
-          background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(15, 23, 42, 0.92) 100%)',
+          background: 'var(--bg-card)',
           border: '1px solid rgba(16, 185, 129, 0.35)',
           borderRadius: 'var(--radius-md)',
           padding: '12px 18px',
@@ -303,8 +303,8 @@ export default function Dashboard({ addToast }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <Workflow size={20} color="#10b981" />
           <div style={{ fontSize: '0.84rem' }}>
-            <strong style={{ color: '#f8fafc' }}>Trung Tâm Điều Phối Dữ Liệu BI, Báo Cáo Thuế & n8n Automation:</strong>{' '}
-            <span style={{ color: '#94a3b8' }}>
+            <strong style={{ color: 'var(--text-main)' }}>Trung Tâm Điều Phối Dữ Liệu BI, Báo Cáo Thuế & n8n Automation:</strong>{' '}
+            <span style={{ color: 'var(--text-muted)' }}>
               Đồng bộ tức thời Star Schema DW qua n8n & Xuất hồ sơ kế toán chống thất thoát (.xlsx 4 Sheet).
             </span>
           </div>
@@ -1001,7 +1001,7 @@ export default function Dashboard({ addToast }) {
             <div
               key={phase.phase_code}
               style={{
-                background: 'rgba(15, 23, 42, 0.75)',
+                background: 'var(--bg-elevated)',
                 border: `1px solid ${phase.color}55`,
                 borderRadius: 'var(--radius-md)',
                 padding: '18px 20px',
@@ -1025,10 +1025,10 @@ export default function Dashboard({ addToast }) {
                   <span
                     style={{
                       fontSize: '0.74rem',
-                      background: 'rgba(255,255,255,0.06)',
+                      background: 'rgba(148, 163, 184, 0.14)',
                       padding: '3px 8px',
                       borderRadius: 12,
-                      color: '#cbd5e1',
+                      color: 'var(--text-muted)',
                       fontWeight: 600,
                     }}
                   >
@@ -1036,20 +1036,20 @@ export default function Dashboard({ addToast }) {
                   </span>
                 </div>
 
-                <div style={{ fontSize: '0.82rem', color: '#cbd5e1', marginBottom: 8, lineHeight: 1.45 }}>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.45 }}>
                   <strong>📊 Tín hiệu thị trường:</strong> {phase.market_signal}
                 </div>
 
-                <div style={{ fontSize: '0.82rem', color: '#f8fafc', marginBottom: 8, lineHeight: 1.45 }}>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-main)', marginBottom: 8, lineHeight: 1.45 }}>
                   <strong>🤖 Khuyến nghị AI:</strong> {phase.ai_recommendation}
                 </div>
 
-                <div style={{ fontSize: '0.78rem', color: '#10b981', fontWeight: 600 }}>
+                <div style={{ fontSize: '0.78rem', color: '#059669', fontWeight: 600 }}>
                   📈 Tác động kỳ vọng: {phase.expected_impact}
                 </div>
               </div>
 
-              <div style={{ paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ paddingTop: 10, borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
                   disabled={executingPhase === phase.phase_code}

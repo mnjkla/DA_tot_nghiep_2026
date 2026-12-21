@@ -280,8 +280,8 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
           style={{
             padding: '5px 11px',
             fontSize: '0.76rem',
-            borderColor: aiConfig?.gemini_configured ? 'rgba(168, 85, 247, 0.45)' : 'rgba(148, 163, 184, 0.3)',
-            color: aiConfig?.gemini_configured ? '#c084fc' : '#cbd5e1',
+            borderColor: aiConfig?.gemini_configured ? 'rgba(168, 85, 247, 0.45)' : 'var(--border-subtle)',
+            color: aiConfig?.gemini_configured ? '#9333ea' : 'var(--text-muted)',
             display: 'inline-flex',
             alignItems: 'center',
             gap: 6,
@@ -333,9 +333,9 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
             width: 36,
             height: 36,
             borderRadius: 10,
-            background: notiOpen ? 'rgba(16, 185, 129, 0.2)' : 'rgba(30, 41, 59, 0.8)',
+            background: notiOpen ? 'rgba(16, 185, 129, 0.2)' : 'var(--bg-elevated)',
             border: notiOpen ? '1px solid #10b981' : '1px solid var(--border-subtle)',
-            color: '#f8fafc',
+            color: 'var(--text-main)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -386,7 +386,7 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                background: 'rgba(30, 41, 59, 0.7)',
+                background: 'var(--bg-elevated)',
                 border: '1px solid var(--border-subtle)',
                 borderRadius: 'var(--radius-md)',
                 padding: '4px 10px',
@@ -410,7 +410,7 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
               </div>
 
               <div>
-                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#f8fafc', lineHeight: 1.2 }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-main)', lineHeight: 1.2 }}>
                   {currentUser.full_name}
                 </div>
                 <div
