@@ -2015,8 +2015,6 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
                 rev_val = real_m_rev_m
             else:
                 rev_val = real_m_rev_m if real_m_rev_m > 0 else baseline_m[idx]
-                if offset == 0:
-                    rev_val = round(total_revenue / 1000000.0, 1)
             profit_val = round(rev_val * 0.27, 1)
             recent_6m.append({
                 "month": f"T{m_num}/{y_num}",

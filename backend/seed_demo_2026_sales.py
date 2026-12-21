@@ -106,8 +106,11 @@ def seed_demo_2026_data(end_day: date | None = None) -> dict:
                 for code in chosen_skus:
                     p = prod_by_code[code]
                     base_q = SKU_BASE_ORDER_QTY.get(code, 100)
-                    # Điều chỉnh hệ số để tổng đơn tháng khớp ~400tr - 1 tỷ VNĐ
-                    scale = 0.55 if is_recent_30d else 0.72
+                    # Nâng +50% sản lượng/doanh thu các tháng trước (T1-T11) để biểu đồ 6 tháng cân đối & sát thực tế
+                    if cur.month < today.month:
+                        scale = 1.08
+                    else:
+                        scale = 0.72
                     qty = max(12, int(round(base_q * month_factor * scale * rng.uniform(0.78, 1.24))))
                     unit_price = float(p["selling_price"] or 0.0)
                     line_gross = round(qty * unit_price, 2)
