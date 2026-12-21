@@ -442,6 +442,9 @@ export default function Dashboard({ addToast }) {
             <div className="stat-value" style={{ color: '#10b981' }}>
               {Number(stats.monthly_revenue || 0).toLocaleString('vi-VN')} ₫
             </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 4, fontWeight: 600 }}>
+              {Number(stats.completed_orders_count ?? 0)} đơn hoàn tất • TB/đơn: {Number(stats.avg_order_value ?? 0).toLocaleString('vi-VN')} ₫
+            </div>
           </div>
         </div>
 
@@ -453,6 +456,9 @@ export default function Dashboard({ addToast }) {
             <div className="stat-label">Lợi nhuận ròng</div>
             <div className="stat-value">
               {Number(stats.net_profit ?? Math.round((stats.monthly_revenue || 0) * 0.27)).toLocaleString('vi-VN')} ₫
+            </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 4, fontWeight: 600 }}>
+              Giá vốn & VH (~73%): {Number(stats.estimated_cogs_opex ?? Math.round((stats.monthly_revenue || 0) * 0.73)).toLocaleString('vi-VN')} ₫ • Biên LN: {stats.net_margin_pct ?? 27}%
             </div>
           </div>
         </div>
@@ -483,6 +489,9 @@ export default function Dashboard({ addToast }) {
             </div>
             <div style={{ fontSize: '0.78rem', color: '#f43f5e', marginTop: 4, fontWeight: 700 }}>
               {Number(stats.low_stock_products_count ?? 0)} mặt hàng sắp hết
+            </div>
+            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: 2, fontWeight: 600 }}>
+              Tổng tồn: {Number(stats.finished_goods_count ?? 0).toLocaleString('vi-VN')} đv • Thu hồi nợ: {stats.debt_collection_rate_pct ?? 100}%
             </div>
           </div>
         </div>
@@ -592,14 +601,14 @@ export default function Dashboard({ addToast }) {
             </div>
           </div>
 
-          <div style={{ padding: '12px 14px', borderRadius: 10, background: 'rgba(15, 23, 42, 0.72)', border: '1px solid rgba(56, 189, 248, 0.25)', fontSize: '0.83rem', lineHeight: 1.55 }}>
+          <div style={{ padding: '12px 14px', borderRadius: 10, background: 'var(--bg-elevated)', border: '1px solid rgba(16, 185, 129, 0.35)', color: 'var(--text-main)', fontSize: '0.83rem', lineHeight: 1.55 }}>
             <div>
-              <strong style={{ color: '#fbbf24' }}>Nhận xét:</strong>{' '}
-              <span>{stats.inventory_balance_status || 'Tồn kho ổn định'}</span>
+              <strong style={{ color: '#d97706' }}>Nhận xét:</strong>{' '}
+              <span style={{ fontWeight: 600 }}>{stats.inventory_balance_status || 'Tồn kho ổn định'}</span>
             </div>
             <div style={{ marginTop: 4 }}>
-              <strong style={{ color: '#10b981' }}>Nhận xét của AI:</strong>{' '}
-              <span>{stats.inventory_ai_comment || 'Trạng thái đang ổn định, không cần thay đổi.'}</span>
+              <strong style={{ color: '#059669' }}>Nhận xét của AI:</strong>{' '}
+              <span style={{ color: 'var(--text-muted)' }}>{stats.inventory_ai_comment || 'Trạng thái đang ổn định, không cần thay đổi.'}</span>
             </div>
           </div>
         </div>
@@ -658,28 +667,28 @@ export default function Dashboard({ addToast }) {
               flexWrap: 'wrap',
               gap: 12,
               alignItems: 'center',
-              padding: '8px 12px',
+              padding: '9px 14px',
               marginBottom: 14,
               borderRadius: 8,
-              background: 'rgba(15, 23, 42, 0.55)',
-              border: '1px solid rgba(56, 189, 248, 0.25)',
+              background: 'var(--bg-elevated)',
+              border: '1px solid rgba(14, 165, 233, 0.35)',
               fontSize: '0.78rem',
-              color: '#cbd5e1',
+              color: 'var(--text-main)',
             }}
           >
             <span>
-              <strong style={{ color: '#38bdf8' }}>Mô hình ML:</strong> {forecastModelInfo.best_model} ({forecastModelInfo.framework})
+              <strong style={{ color: '#0284c7' }}>Mô hình ML:</strong> {forecastModelInfo.best_model} ({forecastModelInfo.framework})
             </span>
             <span>
-              <strong style={{ color: '#10b981' }}>MAE:</strong> {Number(forecastModelInfo.metrics?.mae ?? 0).toLocaleString('vi-VN')}
+              <strong style={{ color: '#059669' }}>MAE:</strong> {Number(forecastModelInfo.metrics?.mae ?? 0).toLocaleString('vi-VN')}
             </span>
             <span>
-              <strong style={{ color: '#10b981' }}>RMSE:</strong> {Number(forecastModelInfo.metrics?.rmse ?? 0).toLocaleString('vi-VN')}
+              <strong style={{ color: '#059669' }}>RMSE:</strong> {Number(forecastModelInfo.metrics?.rmse ?? 0).toLocaleString('vi-VN')}
             </span>
             <span>
-              <strong style={{ color: '#f59e0b' }}>MAPE:</strong> {forecastModelInfo.metrics?.mape_pct ?? 0}%
+              <strong style={{ color: '#d97706' }}>MAPE:</strong> {forecastModelInfo.metrics?.mape_pct ?? 0}%
             </span>
-            <span style={{ color: '#94a3b8' }}>
+            <span style={{ color: 'var(--text-muted)' }}>
               Dữ liệu: {forecastModelInfo.data_source?.total_days} ngày ({forecastModelInfo.data_source?.date_range})
             </span>
           </div>

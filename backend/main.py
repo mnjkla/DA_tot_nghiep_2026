@@ -1056,13 +1056,33 @@ def get_production_orders():
 def create_production_order(order: ProductionOrderCreate):
     """
     Tạo mới một lệnh sản xuất (Trạng thái PENDING) kèm mốc thời gian và xưởng phụ trách.
+    Ràng buộc thời gian: Ngày bắt đầu >= hôm nay, Deadline >= Ngày bắt đầu.
     Đồng thời tự động khởi tạo Phiếu Yêu Cầu Xuất NVL (material_requisitions) ở trạng thái PENDING_APPROVAL (Chờ Trưởng Kho Duyệt)
     """
     order_code = f"PO-2026-{uuid.uuid4().hex[:6].upper()}"
     req_code = f"REQ-NVL-{uuid.uuid4().hex[:6].upper()}"
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    start_dt = order.start_time or now_str
-    bom_ver = order.bom_version or f"BOM_SP{order.product_id:02d}_{datetime.now().strftime('%d%m%y')}_v1"
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    today_str = now_dt.strftime("%Y-%m-%d")
+    start_dt = (order.start_time or "").strip() or now_str
+    start_day = start_dt[:10]
+    try:
+        datetime.strptime(start_day, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Định dạng ngày bắt đầu không hợp lệ (YYYY-MM-DD).")
+    if start_day < today_str:
+        raise HTTPException(status_code=400, detail="Ngày bắt đầu sản xuất không được nhỏ hơn ngày hôm nay.")
+
+    if order.end_time and str(order.end_time).strip():
+        end_day = str(order.end_time).strip()[:10]
+        try:
+            datetime.strptime(end_day, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Định dạng hạn hoàn thành (Deadline) không hợp lệ (YYYY-MM-DD).")
+        if end_day < start_day:
+            raise HTTPException(status_code=400, detail="Hạn hoàn thành (Deadline) phải lớn hơn hoặc bằng ngày bắt đầu.")
+
+    bom_ver = order.bom_version or f"BOM_SP{order.product_id:02d}_{now_dt.strftime('%d%m%y')}_v1"
 
     with DBContext() as db:
         sql = """
@@ -1913,14 +1933,18 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
 
         date_sql_suffix = (" AND " + " AND ".join(eff_conds)) if eff_conds else ""
         date_params = eff_params
+        chart_sql_suffix = (" AND " + " AND ".join(date_conds)) if (filter_applied and date_conds) else ""
+        chart_params = date_params if filter_applied else []
 
         rev_rows = db.query(f"""
-            SELECT COALESCE(SUM(final_amount), 0) as total_rev
+            SELECT COUNT(*) as completed_cnt, COALESCE(SUM(final_amount), 0) as total_rev
             FROM sales_orders
             WHERE status IN ('COMPLETED', 'DELIVERED') {date_sql_suffix};
         """, tuple(date_params))
         real_rev = rev_rows[0]["total_rev"] if rev_rows and rev_rows[0]["total_rev"] else 0
+        completed_orders_count = int(rev_rows[0]["completed_cnt"] or 0) if rev_rows else 0
         total_revenue = float(real_rev)
+        avg_order_value = round(total_revenue / completed_orders_count, 0) if completed_orders_count > 0 else 0.0
 
         # Tổng tồn kho thành phẩm & giá trị thành phẩm tồn kho
         fg_rows = db.query("""
@@ -1951,6 +1975,19 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
 
         # Lợi nhuận ròng ước tính (~27% doanh thu sau COGS & vận hành)
         net_profit = round(total_revenue * 0.27, 0)
+        estimated_cogs_opex = round(total_revenue - net_profit, 0)
+        net_margin_pct = 27.0 if total_revenue > 0 else 0.0
+
+        # Tỷ lệ thu hồi công nợ khách hàng
+        debt_row = db.query("SELECT COALESCE(SUM(current_debt), 0) as total_debt FROM customers")
+        paid_row = db.query("SELECT COALESCE(SUM(amount_paid), 0) as total_paid FROM payments")
+        total_customer_debt = float(debt_row[0]["total_debt"] or 0.0) if debt_row else 0.0
+        total_paid_all = float(paid_row[0]["total_paid"] or 0.0) if paid_row else 0.0
+        debt_collection_rate_pct = (
+            round((total_paid_all / (total_paid_all + total_customer_debt)) * 100.0, 1)
+            if (total_paid_all + total_customer_debt) > 0
+            else 100.0
+        )
 
         # Thống kê tồn kho & tỷ trọng từng thành phẩm
         prod_stock_rows = db.query("""
@@ -2001,9 +2038,9 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
         rev_by_month_rows = db.query(f"""
             SELECT {month_expr} as ym, COALESCE(SUM(final_amount), 0) as rev
             FROM sales_orders
-            WHERE status IN ('COMPLETED', 'DELIVERED') {date_sql_suffix}
+            WHERE status IN ('COMPLETED', 'DELIVERED') {chart_sql_suffix}
             GROUP BY {month_expr};
-        """, tuple(date_params))
+        """, tuple(chart_params))
         rev_month_map = {r["ym"]: float(r["rev"] or 0.0) for r in rev_by_month_rows if r.get("ym")}
         anchor_dt = datetime.now()
         if end_clean:
@@ -2034,7 +2071,13 @@ def get_dashboard_stats(start_date: Optional[str] = None, end_date: Optional[str
 
     return {
         "monthly_revenue": total_revenue,
+        "completed_orders_count": completed_orders_count,
+        "avg_order_value": avg_order_value,
         "net_profit": net_profit,
+        "estimated_cogs_opex": estimated_cogs_opex,
+        "net_margin_pct": net_margin_pct,
+        "total_customer_debt": total_customer_debt,
+        "debt_collection_rate_pct": debt_collection_rate_pct,
         "revenue_growth_pct": 12.5,
         "profit_growth_pct": 8.5,
         "pending_orders_count": pending_orders_count,

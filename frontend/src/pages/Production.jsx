@@ -261,10 +261,20 @@ export default function Production({ addToast, currentUser, activeSectionProp })
     }
   }
 
+  const todayStr = new Date().toISOString().slice(0, 10)
+
   const handleCreateOrder = async (e) => {
     e.preventDefault()
     if (!selectedProductId || targetQuantity <= 0) {
       addToast && addToast('Vui lòng chọn sản phẩm và số lượng hợp lệ', 'error')
+      return
+    }
+    if (startDate < todayStr) {
+      addToast && addToast('Ngày bắt đầu sản xuất không được nhỏ hơn ngày hôm nay!', 'error')
+      return
+    }
+    if (endDate && endDate < startDate) {
+      addToast && addToast('Hạn hoàn thành (Deadline) phải lớn hơn hoặc bằng ngày bắt đầu!', 'error')
       return
     }
     try {
@@ -906,11 +916,31 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                     <div className="form-group">
                       <label className="form-label">Ngày Bắt Đầu</label>
-                      <input type="date" className="form-input" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+                      <input
+                        type="date"
+                        className="form-input"
+                        min={todayStr}
+                        value={startDate}
+                        onChange={(e) => {
+                          const nextStart = e.target.value
+                          setStartDate(nextStart)
+                          if (endDate && nextStart && endDate < nextStart) {
+                            setEndDate(nextStart)
+                          }
+                        }}
+                        required
+                      />
                     </div>
                     <div className="form-group">
                       <label className="form-label">Hạn Hoàn Thành (Deadline)</label>
-                      <input type="date" className="form-input" value={endDate} onChange={(e) => setEndDate(e.target.value)} required />
+                      <input
+                        type="date"
+                        className="form-input"
+                        min={startDate || todayStr}
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        required
+                      />
                     </div>
                   </div>
                   <div className="form-group">
@@ -1020,7 +1050,16 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                             </td>
                             <td style={{ fontSize: '0.8rem' }}>
                               <div>{o.workshop_name || 'Xưởng chính'}</div>
-                              <div style={{ color: '#fbbf24' }}>Hạn: {String(o.end_time || '—').slice(0, 10)}</div>
+                              <div style={{ color: '#d97706', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span>Hạn: {String(o.end_time || '—').slice(0, 10)}</span>
+                                {['PENDING', 'MATERIALS_APPROVED', 'IN_PROGRESS'].includes(o.status) &&
+                                  o.end_time &&
+                                  String(o.end_time).slice(0, 10) < todayStr && (
+                                    <span className="badge badge-rose" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                                      Quá hạn
+                                    </span>
+                                  )}
+                              </div>
                             </td>
                             <td>
                               <div style={{ fontWeight: 700 }}>{Number(o.target_quantity).toLocaleString('vi-VN')} {o.unit}</div>
