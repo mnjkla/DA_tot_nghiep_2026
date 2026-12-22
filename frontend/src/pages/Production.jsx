@@ -102,6 +102,7 @@ export default function Production({ addToast, currentUser, activeSectionProp })
     cost_price: 20000,
     selling_price: 45000,
     health_benefits: '',
+    bom_items: [],
   })
 
   // State Quản lý Định mức BOM & Lịch sử phiên bản
@@ -313,6 +314,14 @@ export default function Production({ addToast, currentUser, activeSectionProp })
   // Handlers: Sản Phẩm
   const handleOpenAddProduct = () => {
     setEditingProduct(null)
+    const defaultBom = materials.length > 0
+      ? [{
+          material_id: materials[0].material_id,
+          material_name: materials[0].material_name,
+          unit: materials[0].unit,
+          quantity_required: 2.5,
+        }]
+      : []
     setProductForm({
       product_code: `SP${String(products.length + 1).padStart(2, '0')}`,
       product_name: '',
@@ -321,6 +330,7 @@ export default function Production({ addToast, currentUser, activeSectionProp })
       cost_price: 20000,
       selling_price: 45000,
       health_benefits: 'Bồi bổ sức khỏe, tăng cường đề kháng tự nhiên.',
+      bom_items: defaultBom,
     })
     setProductModalOpen(true)
   }
@@ -346,7 +356,17 @@ export default function Production({ addToast, currentUser, activeSectionProp })
         const res = await api.updateProduct(editingProduct.product_id, productForm)
         addToast && addToast(res.message, 'success')
       } else {
-        const res = await api.createProduct(productForm)
+        const payload = {
+          ...productForm,
+          bom_items: (productForm.bom_items || [])
+            .filter((it) => it.material_id && Number(it.quantity_required) > 0)
+            .map((it) => ({
+              material_id: Number(it.material_id),
+              quantity_required: Number(it.quantity_required),
+              notes: it.notes || '',
+            })),
+        }
+        const res = await api.createProduct(payload)
         addToast && addToast(res.message, 'success')
       }
       setProductModalOpen(false)
@@ -388,6 +408,37 @@ export default function Production({ addToast, currentUser, activeSectionProp })
       }
       const res = await api.updateBOM(bomProductId, payload)
       addToast && addToast(res.message, 'success')
+      if (api.getBomHistory) {
+        const hRes = await api.getBomHistory(bomProductId)
+        setBomHistory(hRes.data || [])
+      }
+    } catch (err) {
+      addToast && addToast(err.message, 'error')
+    }
+  }
+
+  const handleDeleteProductBom = async () => {
+    const curProd = products.find((p) => Number(p.product_id) === Number(bomProductId))
+    const label = curProd ? `${curProd.product_name} (${curProd.product_code})` : `#${bomProductId}`
+    if (!window.confirm(`Bạn có chắc muốn xóa định mức BOM của sản phẩm "${label}"?\n(Nếu sản phẩm còn tồn kho hoặc đã có lệnh sản xuất, định mức sẽ được ẩn đi để bảo toàn dữ liệu)`)) return
+    try {
+      const res = await api.deleteBOM(bomProductId)
+      addToast && addToast(res.message, res.action === 'HIDDEN' ? 'info' : 'success')
+      setBomItems([])
+      if (api.getBomHistory) {
+        const hRes = await api.getBomHistory(bomProductId)
+        setBomHistory(hRes.data || [])
+      }
+    } catch (err) {
+      addToast && addToast(err.message, 'error')
+    }
+  }
+
+  const handleDeleteBomHistory = async (h) => {
+    if (!window.confirm(`Xóa phiên bản BOM "${h.version_code}"?`)) return
+    try {
+      const res = await api.deleteBomHistory(bomProductId, h.history_id)
+      addToast && addToast(res.message, res.action === 'HIDDEN' ? 'info' : 'success')
       if (api.getBomHistory) {
         const hRes = await api.getBomHistory(bomProductId)
         setBomHistory(hRes.data || [])
@@ -698,10 +749,21 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                   </table>
                 </div>
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                  <button type="button" className="btn btn-secondary" onClick={handleAddBomLine}>
-                    <Plus size={15} /> Thêm Nguyên Vật Liệu
-                  </button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button type="button" className="btn btn-secondary" onClick={handleAddBomLine}>
+                      <Plus size={15} /> Thêm Nguyên Vật Liệu
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ color: '#f43f5e' }}
+                      onClick={handleDeleteProductBom}
+                      title="Xóa định mức BOM của sản phẩm đang chọn"
+                    >
+                      <Trash2 size={15} /> Xóa BOM
+                    </button>
+                  </div>
                   <button type="button" className="btn btn-primary" onClick={handleSaveBomVersion}>
                     <CheckCircle size={15} /> Lưu Định Mức & Sinh Phiên Bản Mới
                   </button>
@@ -721,9 +783,20 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                   ) : (
                     bomHistory.map((h) => (
                       <div key={h.history_id} style={{ padding: 12, borderRadius: 10, background: 'rgba(15, 23, 42, 0.5)', border: '1px solid var(--border-subtle)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                           <span className="badge badge-blue">Phiên bản: {h.version_code}</span>
-                          <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{String(h.created_at || '').slice(0, 16)}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{String(h.created_at || '').slice(0, 16)}</span>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '2px 6px', color: '#f43f5e' }}
+                              onClick={() => handleDeleteBomHistory(h)}
+                              title="Xóa phiên bản BOM này"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </div>
                         <div style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>
                           {(h.items || []).map((it, i) => (
@@ -1495,6 +1568,76 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                   <input type="number" className="form-input" value={productForm.selling_price} onChange={(e) => setProductForm({ ...productForm, selling_price: Number(e.target.value) })} required />
                 </div>
               </div>
+              {!editingProduct && (
+                <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <label className="form-label" style={{ margin: 0 }}>Định Mức Nguyên Vật Liệu (BOM / 1 SP)</label>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: '4px 10px', fontSize: '0.76rem' }}
+                      onClick={() => {
+                        const firstMat = materials[0]
+                        if (!firstMat) return
+                        setProductForm((prev) => ({
+                          ...prev,
+                          bom_items: [
+                            ...(prev.bom_items || []),
+                            { material_id: firstMat.material_id, material_name: firstMat.material_name, unit: firstMat.unit, quantity_required: 1 },
+                          ],
+                        }))
+                      }}
+                    >
+                      <Plus size={13} /> Thêm NVL
+                    </button>
+                  </div>
+                  {(productForm.bom_items || []).length === 0 ? (
+                    <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Chưa chọn NVL (sẽ dùng định mức mặc định nếu để trống).</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 170, overflowY: 'auto' }}>
+                      {(productForm.bom_items || []).map((it, idx) => (
+                        <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1.8fr 0.9fr auto auto', gap: 8, alignItems: 'center' }}>
+                          <select
+                            className="form-select"
+                            value={it.material_id}
+                            onChange={(e) => {
+                              const m = materials.find((x) => x.material_id === Number(e.target.value))
+                              const copy = [...(productForm.bom_items || [])]
+                              copy[idx] = { ...copy[idx], material_id: Number(e.target.value), material_name: m?.material_name, unit: m?.unit }
+                              setProductForm({ ...productForm, bom_items: copy })
+                            }}
+                          >
+                            {materials.map((m) => (
+                              <option key={m.material_id} value={m.material_id}>{m.material_name}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.1"
+                            className="form-input"
+                            value={it.quantity_required}
+                            onChange={(e) => {
+                              const copy = [...(productForm.bom_items || [])]
+                              copy[idx] = { ...copy[idx], quantity_required: Number(e.target.value) }
+                              setProductForm({ ...productForm, bom_items: copy })
+                            }}
+                          />
+                          <span style={{ fontSize: '0.8rem', color: '#94a3b8', minWidth: 34 }}>{it.unit}</span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ color: '#f43f5e', padding: '4px 8px' }}
+                            onClick={() => setProductForm((prev) => ({ ...prev, bom_items: (prev.bom_items || []).filter((_, i) => i !== idx) }))}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setProductModalOpen(false)}>Hủy</button>
                 <button type="submit" className="btn btn-primary">Lưu Sản Phẩm</button>

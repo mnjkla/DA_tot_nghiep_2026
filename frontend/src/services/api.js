@@ -456,6 +456,14 @@ export const api = {
   // Version 2.3.0: Chuẩn hóa luồng Quản Lý Kho & Quản Đốc Sản Xuất
   getBomHistory: (productId) =>
     request(`/api/bom/${productId}/history`),
+  deleteBOM: (productId) =>
+    request(`/api/bom/${productId}`, {
+      method: 'DELETE',
+    }),
+  deleteBomHistory: (productId, historyId) =>
+    request(`/api/bom/${productId}/history/${historyId}`, {
+      method: 'DELETE',
+    }),
   decideMaterialRequisition: (reqId, data) =>
     request(`/api/material-requisitions/${reqId}/decide`, {
       method: 'POST',

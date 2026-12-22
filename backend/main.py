@@ -761,6 +761,12 @@ def update_product_selling_status(product_id: int, req: ProductSellingStatusUpda
         "is_selling": req.is_selling
     }
 
+class ProductBOMItem(BaseModel):
+    material_id: int
+    quantity_required: float
+    notes: Optional[str] = ""
+
+
 class ProductCreateUpdate(BaseModel):
     product_code: Optional[str] = None
     product_name: str
@@ -775,6 +781,7 @@ class ProductCreateUpdate(BaseModel):
     case_spec: Optional[str] = "Thùng 24 đơn vị"
     wholesale_moq: Optional[int] = 24
     initial_stock: Optional[int] = 0
+    bom_items: Optional[List[ProductBOMItem]] = None
 
 @app.post("/api/products")
 def create_product(prod: ProductCreateUpdate):
@@ -807,9 +814,33 @@ def create_product(prod: ProductCreateUpdate):
             VALUES (%s, 'AGENT_VIP', 1, 0.22, %s, CURRENT_DATE)
         """, (new_pid, agent_price))
 
-        # Tạo định mức BOM mặc định với Tổ yến & Đường phèn
-        db.execute("INSERT INTO bill_of_materials (product_id, material_id, quantity_required, unit) VALUES (%s, 1, 2.5, 'gram')", (new_pid,))
-        db.execute("INSERT INTO bill_of_materials (product_id, material_id, quantity_required, unit) VALUES (%s, 2, 8.0, 'gram')", (new_pid,))
+        # Tạo định mức BOM theo form sản xuất (hoặc mặc định với Tổ yến & Đường phèn nếu không truyền)
+        if prod.bom_items:
+            import json as _json
+            gen_ver = f"{datetime.now().strftime('%d%m%y')}_v1"
+            snap_items = []
+            for it in prod.bom_items:
+                mat_info = db.query("SELECT material_code, material_name, unit FROM materials WHERE material_id = %s;", (it.material_id,))
+                m_unit = mat_info[0]["unit"] if mat_info else "gram"
+                db.execute("""
+                    INSERT INTO bill_of_materials (product_id, material_id, quantity_required, unit, notes, version_code)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                """, (new_pid, it.material_id, it.quantity_required, m_unit, it.notes or "", gen_ver))
+                snap_items.append({
+                    "material_id": it.material_id,
+                    "material_code": mat_info[0]["material_code"] if mat_info else "",
+                    "material_name": mat_info[0]["material_name"] if mat_info else "",
+                    "unit": m_unit,
+                    "quantity_required": float(it.quantity_required),
+                    "notes": it.notes or ""
+                })
+            db.execute("""
+                INSERT INTO bom_version_history (product_id, version_code, items_json, updated_by, notes)
+                VALUES (%s, %s, %s, 'sanxuat', %s)
+            """, (new_pid, gen_ver, _json.dumps(snap_items, ensure_ascii=False), f"Khởi tạo định mức BOM khi thêm sản phẩm {code}"))
+        else:
+            db.execute("INSERT INTO bill_of_materials (product_id, material_id, quantity_required, unit) VALUES (%s, 1, 2.5, 'gram')", (new_pid,))
+            db.execute("INSERT INTO bill_of_materials (product_id, material_id, quantity_required, unit) VALUES (%s, 2, 8.0, 'gram')", (new_pid,))
 
         # Khởi tạo lô tồn kho ban đầu để sẵn sàng mở bán trên Storefront
         if (prod.initial_stock or 0) > 0:
@@ -1032,6 +1063,7 @@ def get_bom_version_history(product_id: int):
             FROM bom_version_history h
             JOIN products p ON h.product_id = p.product_id
             WHERE h.product_id = %s
+              AND (h.is_hidden IS NULL OR h.is_hidden = 0)
             ORDER BY h.history_id DESC;
         """, (product_id,))
         for r in rows:
@@ -1040,6 +1072,77 @@ def get_bom_version_history(product_id: int):
             except Exception:
                 r["items"] = []
     return {"data": rows, "total": len(rows)}
+
+
+@app.delete("/api/bom/{product_id}")
+def delete_product_bom(product_id: int):
+    """Xóa định mức BOM của sản phẩm (ẩn đi nếu trong kho còn tồn hoặc đã phát sinh lệnh sản xuất)"""
+    with DBContext() as db:
+        prod = db.query("SELECT product_name, product_code FROM products WHERE product_id = %s;", (product_id,))
+        if not prod:
+            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
+        pname = prod[0]["product_name"]
+
+        stock_rows = db.query(
+            "SELECT COALESCE(SUM(quantity_in_stock), 0) as total_stock FROM finished_goods_inventory WHERE product_id = %s;",
+            (product_id,),
+        )
+        total_stock = float((stock_rows[0]["total_stock"] if stock_rows else 0) or 0)
+        has_po = db.query("SELECT 1 FROM production_orders WHERE product_id = %s LIMIT 1;", (product_id,))
+
+        db.execute("DELETE FROM bill_of_materials WHERE product_id = %s;", (product_id,))
+        if total_stock > 0 or has_po:
+            db.execute("UPDATE bom_version_history SET is_hidden = 1 WHERE product_id = %s;", (product_id,))
+            return {
+                "success": True,
+                "action": "HIDDEN",
+                "message": f"Sản phẩm '{pname}' còn tồn kho ({int(total_stock)}) hoặc đã có lệnh sản xuất nên đã ẩn định mức BOM khỏi giao diện!",
+            }
+
+        db.execute("DELETE FROM bom_version_history WHERE product_id = %s;", (product_id,))
+        return {
+            "success": True,
+            "action": "DELETED",
+            "message": f"Đã xóa hoàn toàn định mức BOM của sản phẩm '{pname}'!",
+        }
+
+
+@app.delete("/api/bom/{product_id}/history/{history_id}")
+def delete_bom_version_history(product_id: int, history_id: int):
+    """Xóa 1 phiên bản trong lịch sử BOM (ẩn đi nếu sản phẩm còn tồn kho hoặc đã có lệnh sản xuất)"""
+    with DBContext() as db:
+        hist = db.query(
+            "SELECT history_id, version_code FROM bom_version_history WHERE history_id = %s AND product_id = %s;",
+            (history_id, product_id),
+        )
+        if not hist:
+            raise HTTPException(status_code=404, detail="Không tìm thấy phiên bản BOM")
+        ver = hist[0]["version_code"]
+
+        stock_rows = db.query(
+            "SELECT COALESCE(SUM(quantity_in_stock), 0) as total_stock FROM finished_goods_inventory WHERE product_id = %s;",
+            (product_id,),
+        )
+        total_stock = float((stock_rows[0]["total_stock"] if stock_rows else 0) or 0)
+        has_po = db.query(
+            "SELECT 1 FROM production_orders WHERE product_id = %s AND bom_version = %s LIMIT 1;",
+            (product_id, ver),
+        )
+
+        if total_stock > 0 or has_po:
+            db.execute("UPDATE bom_version_history SET is_hidden = 1 WHERE history_id = %s;", (history_id,))
+            return {
+                "success": True,
+                "action": "HIDDEN",
+                "message": f"Phiên bản BOM '{ver}' đã được ẩn (do sản phẩm còn tồn kho hoặc đã gắn lệnh sản xuất)!",
+            }
+
+        db.execute("DELETE FROM bom_version_history WHERE history_id = %s;", (history_id,))
+        return {
+            "success": True,
+            "action": "DELETED",
+            "message": f"Đã xóa phiên bản BOM '{ver}'!",
+        }
 
 @app.get("/api/materials")
 def get_materials():
@@ -7081,9 +7184,14 @@ def ensure_v230_schema():
                 items_json TEXT NOT NULL,
                 updated_by VARCHAR(100) DEFAULT 'sanxuat',
                 notes TEXT,
+                is_hidden INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        try:
+            db.execute("ALTER TABLE bom_version_history ADD COLUMN is_hidden INTEGER DEFAULT 0;")
+        except Exception:
+            pass
 
         db.execute(f"""
             CREATE TABLE IF NOT EXISTS material_purchase_requests (
