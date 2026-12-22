@@ -11,6 +11,7 @@ import {
   Layers,
   Eye,
   Edit,
+  Trash2,
   Phone,
   MapPin,
   User,
@@ -355,6 +356,17 @@ export default function Production({ addToast, currentUser, activeSectionProp })
     }
   }
 
+  const handleDeleteProduct = async (p) => {
+    if (!window.confirm(`Bạn có chắc muốn xóa sản phẩm "${p.product_name}" (${p.product_code})?`)) return
+    try {
+      const res = await api.deleteProduct(p.product_id)
+      addToast && addToast(res.message, res.action === 'ARCHIVED' ? 'info' : 'success')
+      fetchProductionData()
+    } catch (err) {
+      addToast && addToast(err.message, 'error')
+    }
+  }
+
   // Handlers: Định mức BOM
   const handleAddBomLine = () => {
     const firstMat = materials[0]
@@ -591,6 +603,15 @@ export default function Production({ addToast, currentUser, activeSectionProp })
                               }}
                             >
                               <Layers size={13} /> Xem BOM
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '4px 10px', fontSize: '0.76rem', color: '#f43f5e' }}
+                              onClick={() => handleDeleteProduct(p)}
+                              title="Xóa sản phẩm"
+                            >
+                              <Trash2 size={13} /> Xóa
                             </button>
                           </div>
                         </td>

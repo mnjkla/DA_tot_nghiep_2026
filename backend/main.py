@@ -734,9 +734,10 @@ def get_products(selling_only: Optional[bool] = False):
             SELECT p.*, COALESCE(c.category_name, 'Thực phẩm & Đồ uống') as category_name
             FROM products p 
             LEFT JOIN product_categories c ON p.category_id = c.category_id 
+            WHERE (p.status IS NULL OR p.status != 'INACTIVE')
         """
         if selling_only:
-            sql += " WHERE (p.is_selling = TRUE OR p.is_selling = 1 OR p.is_selling IS NULL) "
+            sql += " AND (p.is_selling = TRUE OR p.is_selling = 1 OR p.is_selling IS NULL) "
         sql += " ORDER BY p.product_id;"
         products = db.query(sql)
     return {"data": products, "total": len(products)}
@@ -859,6 +860,45 @@ def update_product(product_id: int, prod: ProductCreateUpdate):
         db.execute("UPDATE price_policies SET custom_price = %s WHERE product_id = %s AND customer_type = 'AGENT_VIP'", (agent_price, product_id))
 
     return {"success": True, "message": f"Đã cập nhật thông tin & giá sản phẩm '{prod.product_name}' thành công!"}
+
+
+@app.delete("/api/products/{product_id}")
+def delete_product(product_id: int):
+    """Xóa sản phẩm khỏi CSDL (hoặc ẩn/ngừng bán nếu đã phát sinh dữ liệu lịch sử)"""
+    with DBContext() as db:
+        existing = db.query("SELECT product_id, product_code, product_name FROM products WHERE product_id = %s", (product_id,))
+        if not existing:
+            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm cần xóa")
+
+        pname = existing[0]["product_name"]
+        pcode = existing[0]["product_code"]
+
+        has_po = db.query("SELECT 1 FROM production_orders WHERE product_id = %s LIMIT 1", (product_id,))
+        has_so = db.query("SELECT 1 FROM sales_order_details WHERE product_id = %s LIMIT 1", (product_id,))
+        has_dr = db.query("SELECT 1 FROM dealer_purchase_requests WHERE product_id = %s LIMIT 1", (product_id,))
+        has_ret = db.query("SELECT 1 FROM order_returns WHERE product_id = %s LIMIT 1", (product_id,))
+        has_stock = db.query("SELECT 1 FROM finished_goods_inventory WHERE product_id = %s AND quantity_in_stock > 0 LIMIT 1", (product_id,))
+
+        if has_po or has_so or has_dr or has_ret or has_stock:
+            db.execute("UPDATE products SET status = 'INACTIVE', is_selling = FALSE WHERE product_id = %s", (product_id,))
+            return {
+                "success": True,
+                "action": "ARCHIVED",
+                "message": f"Sản phẩm '{pname}' ({pcode}) đã có dữ liệu giao dịch/tồn kho nên đã được ẩn khỏi danh mục và chuyển sang ngừng bán!"
+            }
+
+        db.execute("UPDATE campaigns SET product_id = NULL WHERE product_id = %s", (product_id,))
+        db.execute("DELETE FROM bill_of_materials WHERE product_id = %s", (product_id,))
+        db.execute("DELETE FROM price_policies WHERE product_id = %s", (product_id,))
+        db.execute("DELETE FROM product_reviews WHERE product_id = %s", (product_id,))
+        db.execute("DELETE FROM finished_goods_inventory WHERE product_id = %s", (product_id,))
+        db.execute("DELETE FROM products WHERE product_id = %s", (product_id,))
+
+    return {
+        "success": True,
+        "action": "DELETED",
+        "message": f"Đã xóa hoàn toàn sản phẩm '{pname}' ({pcode}) khỏi CSDL!"
+    }
 
 
 class PricePolicyUpdate(BaseModel):

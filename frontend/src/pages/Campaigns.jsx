@@ -224,6 +224,18 @@ export default function Campaigns({ addToast }) {
     }
   }
 
+  const handleDeleteProduct = async (p) => {
+    if (!window.confirm(`Bạn có chắc muốn xóa sản phẩm "${p.product_name}" (${p.product_code})?`)) return
+    try {
+      const res = await api.deleteProduct(p.product_id)
+      addToast && addToast(res.message, res.action === 'ARCHIVED' ? 'info' : 'success')
+      if (editingProduct?.product_id === p.product_id) resetProductForm()
+      fetchAll()
+    } catch (err) {
+      addToast && addToast(err.message, 'error')
+    }
+  }
+
   const getRegionBadge = (reg) => {
     switch (reg) {
       case 'NORTH':
@@ -760,14 +772,26 @@ export default function Campaigns({ addToast }) {
                           </span>
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-action"
-                            onClick={() => startEditProduct(p)}
-                          >
-                            <Edit3 size={14} />
-                            <span>Sửa giá / Ảnh</span>
-                          </button>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-action"
+                              onClick={() => startEditProduct(p)}
+                            >
+                              <Edit3 size={14} />
+                              <span>Sửa giá / Ảnh</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-action"
+                              style={{ color: '#f43f5e' }}
+                              onClick={() => handleDeleteProduct(p)}
+                              title="Xóa sản phẩm"
+                            >
+                              <Trash2 size={14} />
+                              <span>Xóa</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     )

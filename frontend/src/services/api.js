@@ -77,6 +77,10 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+  deleteProduct: (productId) =>
+    request(`/api/products/${productId}`, {
+      method: 'DELETE',
+    }),
   getBOM: (productId) => request(`/api/bom/${productId}`),
   getMaterials: () => request('/api/materials'),
   getMaterialReceipts: () => request('/api/materials/receipts'),
