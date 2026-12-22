@@ -5129,8 +5129,12 @@ def ensure_v190_schema():
             );
         """)
 
-        # Cột workshop_id và defect_rate cho production_orders
+        # Cột workshop_id và defect_rate cho production_orders, evidence_image cho order_returns
         if is_pg:
+            try:
+                db.execute("ALTER TABLE order_returns ADD COLUMN IF NOT EXISTS evidence_image TEXT;")
+            except Exception:
+                pass
             try:
                 db.execute("ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS workshop_id INT;")
             except Exception:
@@ -5140,6 +5144,10 @@ def ensure_v190_schema():
             except Exception:
                 pass
         else:
+            try:
+                db.execute("ALTER TABLE order_returns ADD COLUMN evidence_image TEXT;")
+            except Exception:
+                pass
             try:
                 db.execute("ALTER TABLE production_orders ADD COLUMN workshop_id INT;")
             except Exception:
@@ -6499,12 +6507,20 @@ def agent_confirm_received(request_id: int):
 class AgentReturnRequest(BaseModel):
     reason: str
     quantity_returned: Optional[int] = None
+    evidence_image: Optional[str] = None
+
+
+class ReturnDecisionRequest(BaseModel):
+    decision: str  # 'APPROVE' | 'REJECT'
+    reason: Optional[str] = None
+    decided_by: Optional[str] = "phanphoi"
+
 
 @app.post("/api/distribution/dealer-requests/{request_id}/agent-request-return")
 def agent_request_return(request_id: int, req: AgentReturnRequest):
     """
-    Bước 6: Đại lý kiểm tra hàng không đúng -> Gửi 'Phiếu yêu cầu trả hàng' cho nhà phân phối.
-    Hệ thống cấn trừ công nợ đại lý và hoàn trả hàng về kho.
+    Bước 6: Đại lý chụp ảnh bằng chứng -> Gửi 'Phiếu yêu cầu trả hàng' về Quản lý phân phối duyệt
+    (chưa trừ công nợ, chưa chuyển Kho cho đến khi Quản lý phân phối phê duyệt).
     """
     with DBContext() as db:
         reqs = db.query("SELECT * FROM dealer_purchase_requests WHERE request_id = %s;", (request_id,))
@@ -6515,52 +6531,132 @@ def agent_request_return(request_id: int, req: AgentReturnRequest):
         qty = req.quantity_returned or int(r["quantity_requested"])
         refund_amount = qty * float(r["unit_price"] or 45000)
 
-        # 1. Trừ công nợ đại lý (tính bằng Python để tương thích cả PostgreSQL & SQLite)
-        cust_rows = db.query("SELECT current_debt FROM customers WHERE customer_id = %s;", (r["customer_id"],))
-        curr_debt = float(cust_rows[0]["current_debt"] or 0.0) if cust_rows else 0.0
-        new_debt = max(0.0, round(curr_debt - refund_amount, 2))
-        db.execute("UPDATE customers SET current_debt = %s WHERE customer_id = %s;", (new_debt, r["customer_id"]))
-
-        # 2. Tạo order_returns ở trạng thái PENDING_INSPECTION chờ Thủ kho kiểm định phân loại hàng đạt chuẩn vs hàng lỗi
         import uuid
         ret_code = f"RET-DLR-{uuid.uuid4().hex[:6].upper()}"
         db.execute("""
-            INSERT INTO order_returns (return_code, sales_order_id, customer_id, product_id, quantity_returned, reason, resolution_type, amount_compensated, status, inspection_status, notes)
-            VALUES (%s, %s, %s, %s, %s, %s, 'TRU_CONG_NO', %s, 'DA_XU_LY', 'PENDING_INSPECTION', %s);
-        """, (ret_code, r.get("sales_order_id"), r["customer_id"], r["product_id"], qty, req.reason, refund_amount, f"Đại lý yêu cầu trả {qty} SP do: {req.reason}. Đã cấn trừ công nợ, đang chờ Thủ kho kiểm định phân loại đạt chuẩn / lỗi."))
-
-        # 3. Cập nhật trạng thái yêu cầu
-        db.execute("""
-            UPDATE dealer_purchase_requests
-            SET status = 'DA_HOAN_HANG', notes = %s
-            WHERE request_id = %s;
-        """, (f"Đại lý yêu cầu trả hàng ({qty} SP). Đã lập phiếu đổi trả {ret_code}, cấn trừ {refund_amount:,.0f}₫ công nợ, chờ kho phân loại hàng.", request_id))
-
-        # 5. Gửi thông báo cho riêng Đại lý
-        db.execute("""
-            INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
-            VALUES (%s, %s, 'WARNING', FALSE, 'DAI_LY', %s);
+            INSERT INTO order_returns (return_code, sales_order_id, customer_id, product_id, quantity_returned, reason, resolution_type, amount_compensated, status, inspection_status, evidence_image, notes)
+            VALUES (%s, %s, %s, %s, %s, %s, 'TRU_CONG_NO', %s, 'CHO_PHAN_PHOI_DUYET', 'PENDING_DISTRIBUTION', %s, %s);
         """, (
-            f"Đã lập phiếu đổi trả {ret_code}",
-            f"Yêu cầu trả hàng cho đơn {r['request_code']} đã được xử lý. Cấn trừ {refund_amount:,.0f} ₫ công nợ.",
-            r["customer_id"]
+            ret_code,
+            r.get("sales_order_id"),
+            r["customer_id"],
+            r["product_id"],
+            qty,
+            req.reason,
+            refund_amount,
+            req.evidence_image,
+            f"Đại lý yêu cầu trả {qty} SP (Lý do: {req.reason}). Đang chờ Quản lý phân phối kiểm tra ảnh bằng chứng & phê duyệt.",
         ))
 
-        # 6. Gửi thông báo cho Quản lý phân phối & Kho
+        db.execute("""
+            UPDATE dealer_purchase_requests
+            SET status = 'CHO_DUYET_TRA_HANG', notes = %s
+            WHERE request_id = %s;
+        """, (f"Đại lý gửi yêu cầu trả hàng ({qty} SP) kèm ảnh bằng chứng ({ret_code}). Đang chờ Quản lý phân phối duyệt.", request_id))
+
+        # Chỉ thông báo cho Quản lý phân phối & Ban Giám Đốc (KHÔNG gửi sang Kho ở bước này)
         db.execute("""
             INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
-            VALUES (%s, %s, 'WARNING', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_PHAN_PHOI,QUAN_LY_KHO');
+            VALUES (%s, %s, 'WARNING', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_PHAN_PHOI');
         """, (
-            f"Đại lý yêu cầu trả hàng: {r['request_code']}",
-            f"Khách hàng ID {r['customer_id']} hoàn trả {qty} sản phẩm (Lý do: {req.reason}). Hàng đã nhập lại kho."
+            f"[Phân Phối] Yêu cầu đổi trả mới: {r['request_code']}",
+            f"Đại lý ID {r['customer_id']} gửi yêu cầu trả {qty} SP (Lý do: {req.reason}). Vui lòng kiểm tra ảnh bằng chứng và phê duyệt."
         ))
 
     return {
         "success": True,
-        "message": f"Đã lập phiếu trả hàng {ret_code}, cấn trừ {refund_amount:,.0f} ₫ công nợ đại lý và hoàn hàng về kho thành công!",
+        "message": f"Đã gửi phiếu yêu cầu trả hàng {ret_code} kèm ảnh bằng chứng tới Quản lý phân phối để kiểm tra & phê duyệt!",
         "return_code": ret_code,
         "refund_amount": refund_amount,
-        "status": "DA_HOAN_HANG"
+        "status": "CHO_DUYET_TRA_HANG"
+    }
+
+
+@app.post("/api/distribution/returns/{return_id}/decide")
+def decide_order_return(return_id: int, req: ReturnDecisionRequest):
+    """
+    Quản lý phân phối duyệt hoặc từ chối phiếu đổi/trả hàng có ảnh bằng chứng:
+    - APPROVE: Trừ công nợ đại lý, chuyển trạng thái PENDING_INSPECTION và đẩy thông báo sang Kho kiểm định.
+    - REJECT: Ghi nhận lý do từ chối, không trừ công nợ, không chuyển Kho, thông báo lại Đại lý.
+    """
+    dec = (req.decision or "").upper().strip()
+    if dec not in ("APPROVE", "REJECT"):
+        raise HTTPException(status_code=400, detail="decision phải là APPROVE hoặc REJECT")
+
+    with DBContext() as db:
+        rets = db.query("SELECT * FROM order_returns WHERE return_id = %s;", (return_id,))
+        if not rets:
+            raise HTTPException(status_code=404, detail="Không tìm thấy phiếu đổi trả")
+        ret = rets[0]
+
+        if dec == "REJECT":
+            reason_txt = (req.reason or "").strip()
+            if not reason_txt:
+                raise HTTPException(status_code=400, detail="Vui lòng nhập lý do từ chối yêu cầu đổi trả")
+            db.execute("""
+                UPDATE order_returns
+                SET status = 'TU_CHOI_TRA_HANG', inspection_status = 'REJECTED', notes = %s
+                WHERE return_id = %s;
+            """, (f"Từ chối bởi Phân phối ({req.decided_by}): {reason_txt}", return_id))
+
+            if ret.get("sales_order_id"):
+                db.execute("""
+                    UPDATE dealer_purchase_requests
+                    SET status = 'HOAN_THANH', notes = %s
+                    WHERE sales_order_id = %s AND status = 'CHO_DUYET_TRA_HANG';
+                """, (f"Yêu cầu trả hàng {ret['return_code']} bị từ chối. Lý do: {reason_txt}", ret["sales_order_id"]))
+
+            db.execute("""
+                INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
+                VALUES (%s, %s, 'CRITICAL', FALSE, 'DAI_LY', %s);
+            """, (
+                f"Từ chối yêu cầu đổi trả {ret['return_code']}",
+                f"Quản lý phân phối đã từ chối phiếu trả hàng {ret['return_code']}. Lý do: {reason_txt}",
+                ret["customer_id"],
+            ))
+            return {"success": True, "message": f"Đã từ chối phiếu đổi trả {ret['return_code']}.", "status": "TU_CHOI_TRA_HANG"}
+
+        # APPROVE: Trừ công nợ đại lý & chuyển sang Kho kiểm định
+        refund_amount = float(ret.get("amount_compensated") or 0.0)
+        cust_rows = db.query("SELECT current_debt FROM customers WHERE customer_id = %s;", (ret["customer_id"],))
+        curr_debt = float(cust_rows[0]["current_debt"] or 0.0) if cust_rows else 0.0
+        new_debt = max(0.0, round(curr_debt - refund_amount, 2))
+        db.execute("UPDATE customers SET current_debt = %s WHERE customer_id = %s;", (new_debt, ret["customer_id"]))
+
+        db.execute("""
+            UPDATE order_returns
+            SET status = 'DA_DUYET_PHAN_PHOI', inspection_status = 'PENDING_INSPECTION',
+                notes = %s
+            WHERE return_id = %s;
+        """, (f"Quản lý phân phối ({req.decided_by}) đã duyệt trả {ret['quantity_returned']} SP, cấn trừ {refund_amount:,.0f}₫ công nợ, chuyển Kho kiểm định.", return_id))
+
+        if ret.get("sales_order_id"):
+            db.execute("""
+                UPDATE dealer_purchase_requests
+                SET status = 'DA_HOAN_HANG', notes = %s
+                WHERE sales_order_id = %s AND status = 'CHO_DUYET_TRA_HANG';
+            """, (f"Đã duyệt đổi trả {ret['return_code']}, cấn trừ {refund_amount:,.0f}₫ công nợ.", ret["sales_order_id"]))
+
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles, target_customer_id)
+            VALUES (%s, %s, 'SUCCESS', FALSE, 'DAI_LY', %s);
+        """, (
+            f"Đã duyệt phiếu đổi trả {ret['return_code']}",
+            f"Quản lý phân phối đã duyệt trả hàng {ret['return_code']} và cấn trừ {refund_amount:,.0f} ₫ công nợ.",
+            ret["customer_id"],
+        ))
+        db.execute("""
+            INSERT INTO system_notifications (title, message, severity, is_read, target_roles)
+            VALUES (%s, %s, 'WARNING', FALSE, 'ADMIN,GIAM_DOC,QUAN_LY_KHO');
+        """, (
+            f"[Kho] Phiếu đổi trả {ret['return_code']} chờ kiểm định",
+            f"Quản lý phân phối đã duyệt trả {ret['quantity_returned']} SP (Lý do: {ret['reason']}). Vui lòng kiểm định phân loại hàng đạt chuẩn / hàng lỗi.",
+        ))
+
+    return {
+        "success": True,
+        "message": f"Đã duyệt phiếu đổi trả {ret['return_code']}, cấn trừ {refund_amount:,.0f} ₫ công nợ và chuyển sang Kho kiểm định!",
+        "status": "DA_DUYET_PHAN_PHOI",
     }
 
 

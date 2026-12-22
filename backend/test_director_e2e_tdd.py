@@ -52,6 +52,8 @@ from main import (
     warehouse_dispatch_dealer_request,
     agent_request_return,
     AgentReturnRequest,
+    decide_order_return,
+    ReturnDecisionRequest,
     create_order_return,
     OrderReturnCreate,
     inspect_order_return,
@@ -289,13 +291,15 @@ class TestDirectorEndToEndRolePlay(unittest.TestCase):
         self.assertEqual(bom_hist[0]["version_code"], bom_res["bom_version"])
 
         # 4c. Lập Lệnh SX 50 lọ -> cần 100g Tổ yến (2.0 * 50) & 250g Đường phèn (5.0 * 50)
+        from datetime import datetime, timedelta
+        _today = datetime.now()
         po_res = create_production_order(
             ProductionOrderCreate(
                 product_id=e2e_pid,
                 target_quantity=50,
                 workshop_id=1,
-                start_time="2026-12-01",
-                end_time="2026-12-07",
+                start_time=_today.strftime("%Y-%m-%d"),
+                end_time=(_today + timedelta(days=6)).strftime("%Y-%m-%d"),
                 bom_version=bom_res["bom_version"],
                 notes=f"Lệnh SX E2E {ts}",
             )
@@ -405,13 +409,21 @@ class TestDirectorEndToEndRolePlay(unittest.TestCase):
         # 6d. Đại lý báo trả 3 lọ bị vấn đề (150,000 ₫ cấn trừ nợ) -> Kho phân loại: 2 đạt chuẩn (cộng lại kho thành 40) + 1 lỗi (hao hụt)
         ret_res = agent_request_return(
             dlr_req_id,
-            AgentReturnRequest(quantity_returned=3, reason="Kiểm định E2E: 1 lọ móp nắp, 2 lọ nguyên vẹn"),
+            AgentReturnRequest(quantity_returned=3, reason="Kiểm định E2E: 1 lọ móp nắp, 2 lọ nguyên vẹn", evidence_image="data:image/jpeg;base64,test"),
         )
         self.assertTrue(ret_res["success"])
         ret_code = ret_res["return_code"]
 
         all_rets = get_order_returns()["data"]
         target_ret = next(r for r in all_rets if r["return_code"] == ret_code)
+        self.assertEqual(target_ret["inspection_status"], "PENDING_DISTRIBUTION")
+
+        # Phân phối duyệt phiếu trả hàng -> trừ công nợ & chuyển Kho kiểm định
+        dec_ret = decide_order_return(
+            target_ret["return_id"],
+            ReturnDecisionRequest(decision="APPROVE", decided_by="phanphoi"),
+        )
+        self.assertTrue(dec_ret["success"])
 
         ins_ret = inspect_order_return(
             target_ret["return_id"],

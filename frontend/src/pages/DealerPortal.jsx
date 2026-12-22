@@ -187,17 +187,53 @@ export default function DealerPortal({ currentUser, addToast, onLogout, activeSe
     setReturnForm({
       reason: 'Hàng móp méo / hư hỏng khi vận chuyển',
       quantity_returned: 1,
+      evidence_image: '',
     })
     setReturnModalOpen(true)
+  }
+
+  const handleReturnImageChange = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '')
+      if (typeof Image === 'undefined') {
+        setReturnForm((prev) => ({ ...prev, evidence_image: dataUrl }))
+        return
+      }
+      const img = new Image()
+      img.onload = () => {
+        const maxW = 900
+        const scale = img.width > maxW ? maxW / img.width : 1
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.round(img.width * scale)
+        canvas.height = Math.round(img.height * scale)
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          setReturnForm((prev) => ({ ...prev, evidence_image: canvas.toDataURL('image/jpeg', 0.78) }))
+        } else {
+          setReturnForm((prev) => ({ ...prev, evidence_image: dataUrl }))
+        }
+      }
+      img.onerror = () => setReturnForm((prev) => ({ ...prev, evidence_image: dataUrl }))
+      img.src = dataUrl
+    }
+    reader.readAsDataURL(file)
   }
 
   const handleSubmitReturn = async (e) => {
     e.preventDefault()
     if (!selectedRequest) return
+    if (!returnForm.evidence_image) {
+      addToast && addToast('Vui lòng chụp hoặc tải lên ảnh bằng chứng sản phẩm lỗi/đổi trả!', 'error')
+      return
+    }
     setSubmittingReturn(true)
     try {
       const res = await api.agentRequestReturn(selectedRequest.request_id, returnForm)
-      addToast && addToast(res.message || 'Đã gửi yêu cầu trả hàng cho Bộ phận Phân phối!', 'success')
+      addToast && addToast(res.message || 'Đã gửi yêu cầu trả hàng kèm ảnh tới Bộ phận Phân phối!', 'success')
       setReturnModalOpen(false)
       fetchData()
     } catch (err) {
@@ -220,6 +256,9 @@ export default function DealerPortal({ currentUser, addToast, onLogout, activeSe
     }
     if (status === 'HOAN_THANH') {
       return <span className="badge badge-emerald"><CheckCircle2 size={12} /> Hoàn thành</span>
+    }
+    if (status === 'CHO_DUYET_TRA_HANG') {
+      return <span className="badge badge-amber"><Clock size={12} /> Chờ PP duyệt trả</span>
     }
     if (status === 'DA_HOAN_HANG' || status === 'CANCELLED') {
       return <span className="badge badge-rose"><RotateCcw size={12} /> {status === 'CANCELLED' ? 'Hủy' : 'Đã trả hàng'}</span>
@@ -669,7 +708,7 @@ export default function DealerPortal({ currentUser, addToast, onLogout, activeSe
                 onChange={(e) => setReturnForm({ ...returnForm, quantity_returned: Number(e.target.value) })}
                 required
               />
-              <label className="form-label">Lý Do Trả Hàng</label>
+              <label className="form-label">Lý Do Trả Hàng *</label>
               <textarea
                 rows={3}
                 className="form-input"
@@ -677,6 +716,32 @@ export default function DealerPortal({ currentUser, addToast, onLogout, activeSe
                 onChange={(e) => setReturnForm({ ...returnForm, reason: e.target.value })}
                 required
               />
+              <label className="form-label">Chụp / Tải Ảnh Bằng Chứng (Bắt buộc) *</label>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="form-input"
+                style={{ padding: '8px' }}
+                onChange={handleReturnImageChange}
+              />
+              {returnForm.evidence_image && (
+                <div style={{ position: 'relative', marginTop: 4 }}>
+                  <img
+                    src={returnForm.evidence_image}
+                    alt="Ảnh bằng chứng trả hàng"
+                    style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border-subtle)' }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-action"
+                    style={{ marginTop: 6 }}
+                    onClick={() => setReturnForm((prev) => ({ ...prev, evidence_image: '' }))}
+                  >
+                    Xóa ảnh & chọn lại
+                  </button>
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setReturnModalOpen(false)}>Hủy</button>
                 <button type="submit" disabled={submittingReturn} className="btn btn-primary" style={{ background: '#e11d48' }}>

@@ -1357,20 +1357,23 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
                         <th>Mã Phiếu Trả</th>
                         <th>Đại Lý</th>
                         <th>Sản Phẩm & SL Trả</th>
+                        <th>Ảnh Bằng Chứng</th>
                         <th>Lý Do Trả Hàng</th>
                         <th>Kết Quả Phân Loại Kho</th>
                         <th>Thao Tác</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {orderReturns.length === 0 ? (
+                      {orderReturns.filter((ret) => ret.inspection_status !== 'PENDING_DISTRIBUTION' && ret.inspection_status !== 'REJECTED').length === 0 ? (
                         <tr>
-                          <td colSpan="6" style={{ textAlign: 'center', padding: 24, color: '#94a3b8' }}>
-                            Chưa có phiếu đổi trả hàng nào.
+                          <td colSpan="7" style={{ textAlign: 'center', padding: 24, color: '#94a3b8' }}>
+                            Chưa có phiếu đổi trả hàng nào được Phân phối duyệt chuyển sang Kho.
                           </td>
                         </tr>
                       ) : (
-                        orderReturns.map((ret) => {
+                        orderReturns
+                          .filter((ret) => ret.inspection_status !== 'PENDING_DISTRIBUTION' && ret.inspection_status !== 'REJECTED')
+                          .map((ret) => {
                           const inspected = ret.inspection_status === 'INSPECTED'
                           return (
                             <tr key={ret.return_id}>
@@ -1379,6 +1382,17 @@ export default function Inventory({ addToast, currentUser, activeSectionProp }) 
                               <td>
                                 <div>{ret.product_name}</div>
                                 <div style={{ fontWeight: 700, color: '#fbbf24' }}>Tổng trả: {ret.quantity_returned}</div>
+                              </td>
+                              <td>
+                                {ret.evidence_image ? (
+                                  <img
+                                    src={ret.evidence_image}
+                                    alt="Bằng chứng"
+                                    style={{ width: 48, height: 36, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border-subtle)' }}
+                                  />
+                                ) : (
+                                  <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>—</span>
+                                )}
                               </td>
                               <td style={{ fontSize: '0.82rem', maxWidth: 220 }}>{ret.reason}</td>
                               <td>

@@ -527,6 +527,11 @@ export const api = {
     request(`/api/distribution/returns/${returnId}/confirm`, {
       method: 'POST',
     }),
+  decideOrderReturn: (returnId, data) =>
+    request(`/api/distribution/returns/${returnId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   getDistributionReports: (month = '') =>
     request(month ? `/api/distribution/reports?month=${encodeURIComponent(month)}` : '/api/distribution/reports'),
   getDealerInvoices: (customerId = null) =>

@@ -96,6 +96,9 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
   const [settleAmount, setSettleAmount] = useState(0)
   const [settleMethod, setSettleMethod] = useState('BANK_TRANSFER')
   const [settleNotes, setSettleNotes] = useState('Thanh toán công nợ đại lý')
+  const [previewReturnImage, setPreviewReturnImage] = useState(null)
+  const [rejectReturnModal, setRejectReturnModal] = useState(null)
+  const [rejectReturnReason, setRejectReturnReason] = useState('')
 
   const { sortConfig: ordSort, handleSort: handleOrdSort } = useTableSort('sales_order_id', 'desc')
 
@@ -295,10 +298,18 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
     }
   }
 
-  const handleConfirmReturn = async (returnId) => {
+  const handleConfirmReturn = async (returnId, decision = 'APPROVE', reason = '') => {
     try {
-      const res = await api.confirmOrderReturn(returnId)
-      addToast && addToast(res.message || 'Đã xác nhận xử lý đổi/trả', 'success')
+      const res = api.decideOrderReturn
+        ? await api.decideOrderReturn(returnId, {
+            decision,
+            reason: reason || undefined,
+            decided_by: currentUser?.username || 'phanphoi',
+          })
+        : await api.confirmOrderReturn(returnId)
+      addToast && addToast(res.message || 'Đã xử lý phiếu đổi/trả', 'success')
+      setRejectReturnModal(null)
+      setRejectReturnReason('')
       fetchAll()
     } catch (err) {
       addToast && addToast(err.message, 'error')
@@ -846,7 +857,7 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
               <div className="card-header">
                 <div>
                   <h3 className="card-title">Danh Sách Yêu Cầu Đổi / Trả Hàng Từ Đại Lý</h3>
-                  <p className="card-subtitle">Xác nhận xử lý trả hàng để giảm trừ công nợ & đồng bộ sang Kho kiểm định phân loại</p>
+                  <p className="card-subtitle">Kiểm tra ảnh bằng chứng & lý do từ Đại lý trước khi duyệt trừ công nợ và chuyển sang Kho kiểm định</p>
                 </div>
               </div>
               <div className="data-table-wrapper">
@@ -856,31 +867,117 @@ export default function DistributionPortal({ addToast, currentUser, activeSectio
                       <th>Mã Phiếu</th>
                       <th>Đại Lý</th>
                       <th>Sản Phẩm & SL</th>
+                      <th>Ảnh Bằng Chứng</th>
                       <th>Lý Do</th>
                       <th>Giá Trị Giảm Trừ</th>
-                      <th>Trạng Thái Kho</th>
+                      <th>Trạng Thái</th>
                       <th>Xử Lý</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {returns.map((r) => (
-                      <tr key={r.return_id}>
-                        <td style={{ fontWeight: 700, color: '#fb7185' }}>{r.return_code}</td>
-                        <td>{r.customer_name}</td>
-                        <td>{r.product_name} ({r.quantity_returned})</td>
-                        <td style={{ fontSize: '0.8rem' }}>{r.reason}</td>
-                        <td style={{ fontWeight: 700 }}>{formatVND(r.amount_compensated)}</td>
-                        <td><span className="badge badge-amber">{r.inspection_status || 'PENDING_INSPECTION'}</span></td>
-                        <td>
-                          <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: '0.75rem' }} onClick={() => handleConfirmReturn(r.return_id)}>
-                            Xác nhận & Đồng bộ Kho
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {returns.map((r) => {
+                      const isPendingDist = r.status === 'CHO_PHAN_PHOI_DUYET' || r.inspection_status === 'PENDING_DISTRIBUTION'
+                      const isRejected = r.status === 'TU_CHOI_TRA_HANG' || r.inspection_status === 'REJECTED'
+                      return (
+                        <tr key={r.return_id}>
+                          <td style={{ fontWeight: 700, color: '#fb7185' }}>{r.return_code}</td>
+                          <td>{r.customer_name}</td>
+                          <td>{r.product_name} ({r.quantity_returned})</td>
+                          <td>
+                            {r.evidence_image ? (
+                              <img
+                                src={r.evidence_image}
+                                alt="Bằng chứng"
+                                onClick={() => setPreviewReturnImage(r.evidence_image)}
+                                style={{ width: 52, height: 40, objectFit: 'cover', borderRadius: 6, cursor: 'pointer', border: '1px solid var(--border-subtle)' }}
+                                title="Bấm để phóng to ảnh"
+                              />
+                            ) : (
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>Không có ảnh</span>
+                            )}
+                          </td>
+                          <td style={{ fontSize: '0.8rem', maxWidth: 200 }}>{r.reason}</td>
+                          <td style={{ fontWeight: 700 }}>{formatVND(r.amount_compensated)}</td>
+                          <td>
+                            {isPendingDist ? (
+                              <span className="badge badge-amber">Chờ phân phối duyệt</span>
+                            ) : isRejected ? (
+                              <span className="badge badge-rose">Đã từ chối</span>
+                            ) : r.inspection_status === 'INSPECTED' ? (
+                              <span className="badge badge-emerald">Kho đã kiểm định</span>
+                            ) : (
+                              <span className="badge badge-blue">Đã duyệt → Chờ Kho kiểm định</span>
+                            )}
+                          </td>
+                          <td>
+                            {isPendingDist ? (
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                <button type="button" className="btn btn-primary" style={{ padding: '4px 10px', fontSize: '0.75rem' }} onClick={() => handleConfirmReturn(r.return_id, 'APPROVE')}>
+                                  Duyệt & Chuyển Kho
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{ padding: '4px 10px', fontSize: '0.75rem', color: '#e11d48' }}
+                                  onClick={() => {
+                                    setRejectReturnReason('')
+                                    setRejectReturnModal(r)
+                                  }}
+                                >
+                                  Từ chối
+                                </button>
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>Đã xử lý</span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
+
+              {previewReturnImage && (
+                <div className="modal-overlay" onClick={() => setPreviewReturnImage(null)}>
+                  <div className="modal-card" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                      <h4 style={{ margin: 0 }}>Ảnh Bằng Chứng Đổi / Trả Hàng</h4>
+                      <button type="button" className="btn btn-secondary btn-action" onClick={() => setPreviewReturnImage(null)}>Đóng</button>
+                    </div>
+                    <img src={previewReturnImage} alt="Ảnh bằng chứng phóng to" style={{ width: '100%', maxHeight: '70vh', objectFit: 'contain', borderRadius: 8 }} />
+                  </div>
+                </div>
+              )}
+
+              {rejectReturnModal && (
+                <div className="modal-overlay" onClick={() => setRejectReturnModal(null)}>
+                  <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+                    <h4 style={{ margin: '0 0 10px', color: '#e11d48' }}>Từ Chối Phiếu Trả Hàng {rejectReturnModal.return_code}</h4>
+                    <div className="form-group">
+                      <label className="form-label">Lý do từ chối *</label>
+                      <textarea
+                        rows={3}
+                        className="form-textarea"
+                        placeholder="Nhập lý do từ chối gửi lại Đại lý..."
+                        value={rejectReturnReason}
+                        onChange={(e) => setRejectReturnReason(e.target.value)}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+                      <button type="button" className="btn btn-secondary" onClick={() => setRejectReturnModal(null)}>Hủy</button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ background: '#e11d48' }}
+                        onClick={() => handleConfirmReturn(rejectReturnModal.return_id, 'REJECT', rejectReturnReason)}
+                      >
+                        Xác Nhận Từ Chối
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>
