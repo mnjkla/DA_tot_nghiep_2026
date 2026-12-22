@@ -63,16 +63,51 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
   const getNotificationRoute = (n) => {
     const text = `${n?.title || ''} ${n?.message || ''}`.toLowerCase()
     const role = currentUser?.role || 'ADMIN'
-    const isKho = role === 'QUAN_LY_KHO' || role === 'WAREHOUSE_MANAGER'
+    const isKho = role === 'QUAN_LY_KHO' || role === 'WAREHOUSE_MANAGER' || role === 'PROCUREMENT'
+    const isProd = role === 'QUAN_DOC_SAN_XUAT' || role === 'PRODUCTION_STAFF'
+    const isDist = role === 'QUAN_LY_PHAN_PHOI'
+    const isDealer = role === 'DAI_LY'
 
+    if (isDealer) {
+      if (text.includes('công nợ') || text.includes('thanh toán') || text.includes('hóa đơn')) {
+        return '/dealer-portal?section=debt_invoices'
+      }
+      return '/dealer-portal?section=history'
+    }
+
+    if (isKho) {
+      if (text.includes('thành phẩm') || text.includes('nhập kho') || text.includes('xuất kho') || text.includes('đổi trả') || text.includes('hàng lỗi') || text.includes('đại lý')) {
+        return '/inventory?section=finished_goods_io'
+      }
+      return '/inventory?section=materials_io'
+    }
+
+    if (isProd) {
+      if (text.includes('đại lý') || text.includes('thiếu hàng')) {
+        return '/production?section=dealer_requests'
+      }
+      return '/production?section=orders'
+    }
+
+    if (isDist) {
+      if (text.includes('công nợ') || text.includes('thanh toán') || text.includes('đổi trả') || text.includes('hàng lỗi')) {
+        return '/distribution?section=debt_returns'
+      }
+      if (text.includes('đơn hàng') || text.includes('so-')) {
+        return '/sales'
+      }
+      return '/distribution?section=requests_orders'
+    }
+
+    // ADMIN / GIAM_DOC
     if (text.includes('từ chối cấp nvl') || text.includes('yêu cầu xuất nvl') || text.includes('req-nvl')) {
-      return isKho ? '/inventory?section=materials_io' : '/production?section=orders'
+      return '/production?section=orders'
     }
     if (text.includes('lệnh sx') || text.includes('sản xuất') || text.includes('xưởng') || text.includes('po-')) {
       return '/production?section=orders'
     }
     if (text.includes('đổi trả') || text.includes('hàng lỗi')) {
-      return isKho ? '/inventory?section=finished_goods_io' : '/distribution?section=debt_returns'
+      return '/distribution?section=debt_returns'
     }
     if (text.includes('nguyên vật liệu') || text.includes('nvl')) {
       return '/inventory?section=materials_io'
@@ -81,15 +116,13 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
       return '/inventory?section=finished_goods_io'
     }
     if (text.includes('công nợ') || text.includes('thanh toán')) {
-      return role === 'DAI_LY' ? '/dealer-portal?section=debt_invoices' : '/distribution?section=debt_returns'
+      return '/distribution?section=debt_returns'
     }
     if (text.includes('đại lý') || text.includes('phân phối')) {
-      if (role === 'DAI_LY') return '/dealer-portal?section=history'
-      if (isKho) return '/inventory?section=finished_goods_io'
       return '/distribution?section=requests_orders'
     }
     if (text.includes('đơn hàng') || text.includes('so-')) {
-      return role === 'DAI_LY' ? '/dealer-portal?section=history' : '/sales'
+      return '/sales'
     }
     if (text.includes('chiến dịch') || text.includes('flash sale')) {
       return '/campaigns'
@@ -180,11 +213,18 @@ export default function Header({ dbEngine = 'SQLITE', title = 'Tổng quan hệ 
   const getRoleBadge = (role) => {
     switch (role) {
       case 'ADMIN':
+      case 'GIAM_DOC':
         return { label: '👑 Giám Đốc', bg: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: 'rgba(16, 185, 129, 0.3)' }
       case 'WAREHOUSE_MANAGER':
+      case 'QUAN_LY_KHO':
         return { label: '📦 Trưởng Kho', bg: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: 'rgba(56, 189, 248, 0.3)' }
       case 'PRODUCTION_STAFF':
+      case 'QUAN_DOC_SAN_XUAT':
         return { label: '🏭 Quản Đốc SX', bg: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', border: 'rgba(245, 158, 11, 0.3)' }
+      case 'QUAN_LY_PHAN_PHOI':
+        return { label: '🚚 Quản Lý Phân Phối', bg: 'rgba(59, 130, 246, 0.15)', color: '#3b82f6', border: 'rgba(59, 130, 246, 0.3)' }
+      case 'DAI_LY':
+        return { label: '🤝 Đại Lý B2B', bg: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: 'rgba(16, 185, 129, 0.3)' }
       case 'PROCUREMENT':
         return { label: '🛒 Thu Mua NVL', bg: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', border: 'rgba(168, 85, 247, 0.3)' }
       default:
